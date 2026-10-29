@@ -1,0 +1,30 @@
+# Environnements Python
+.venv/
+.venv-srv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Données FOD-A (à télécharger depuis le dépôt officiel, non redistribuées)
+datasets/
+
+# Poids de départ téléchargés automatiquement par Ultralytics
+yolov8n.pt
+yolo*.pt
+/weights/
+
+# Modèles intermédiaires et sauvegardes d'entraînement
+models/tmp/
+runs/yolov8n_fod/weights/last.pt
+runs/yolov8n_fod/weights/best.onnx
+runs/test/
+runs/subsets/
+
+# Données d'exécution du serveur (base locale, captures, vidéo de test générée)
+runtime/
+
+# Journaux
+*.log
+
+# Configuration locale de l'éditeur
+.claude/

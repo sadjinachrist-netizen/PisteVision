@@ -1,0 +1,7 @@
+# Serveur de la station au sol (inférence CPU, sans PyTorch)
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart
+onnxruntime>=1.18
+opencv-python-headless>=4.9
+numpy

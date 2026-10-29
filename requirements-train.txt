@@ -1,0 +1,10 @@
+# Entraînement et notebook (GPU recommandé : Colab, Kaggle ou local)
+ultralytics
+torch
+torchvision
+onnx
+onnxslim
+onnxruntime
+pandas
+matplotlib
+jupyter

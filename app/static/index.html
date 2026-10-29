@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PisteVision — Supervision des pistes</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><div class="logo">PV</div><div><strong>PisteVision</strong><small>Supervision des pistes</small></div></div>
+    <div>
+      <div class="label">SURVEILLANCE</div>
+      <nav class="nav">
+        <button data-view="overview" class="active">Vue d'ensemble</button>
+        <button data-view="alerts">Alertes <span class="count" id="nav-open">0</span></button>
+        <button data-view="history">Journal</button>
+      </nav>
+    </div>
+    <div>
+      <div class="label">CONFIGURATION</div>
+      <nav class="nav">
+        <button data-view="cameras">Capteurs</button>
+        <button data-view="analyse">Analyse d'image</button>
+        <button data-view="system">Système</button>
+      </nav>
+    </div>
+    <div class="sidefoot">
+      <div>Opérateur : <b id="op-name">—</b> <a href="#" id="op-edit">modifier</a></div>
+      <div id="clock">--:--:--</div>
+      <div id="conn" class="conn off">Connexion au serveur…</div>
+    </div>
+  </aside>
+
+  <main>
+    <header class="top">
+      <div><span class="muted">PisteVision</span> / <b id="crumb">Vue d'ensemble</b></div>
+      <div class="top-right"><span id="model-tag" class="tag">Modèle : —</span><span class="tag live">● Analyse en temps réel</span></div>
+    </header>
+
+    <div class="content">
+      <div id="toast" class="toast"></div>
+
+      <!-- Vue d'ensemble -->
+      <section id="view-overview" class="view">
+        <div class="heading"><div><h1>Vue d'ensemble</h1><p>Surveillance continue de la piste : chaque caméra est analysée en direct par le modèle YOLOv8.</p></div><div class="muted" id="today"></div></div>
+        <div class="metrics">
+          <div class="metric"><div class="muted">Capteurs en ligne</div><div class="value" id="k-cams">0/0</div><div class="tiny">Une caméra muette est signalée</div></div>
+          <div class="metric warn"><div class="muted">Alertes à vérifier</div><div class="value" id="k-open">0</div><div class="tiny">Validation humaine requise</div></div>
+          <div class="metric"><div class="muted">Alertes aujourd'hui</div><div class="value" id="k-today">0</div><div class="tiny" id="k-fp">Taux de faux positifs : —</div></div>
+          <div class="metric"><div class="muted">Latence d'analyse</div><div class="value" id="k-lat">— ms</div><div class="tiny">Par image, sur CPU</div></div>
+        </div>
+        <div class="layout">
+          <div>
+            <div class="panel">
+              <div class="ph"><div><h3>Flux en direct</h3><p>Image annotée par le modèle · orange = en observation · rouge = alerte confirmée</p></div></div>
+              <div class="pb"><div id="cam-grid" class="cam-grid"></div></div>
+            </div>
+          </div>
+          <div>
+            <div class="panel">
+              <div class="ph"><div><h3>Centre d'alertes</h3><p>Objet immobile détecté plusieurs secondes</p></div><span class="badge warn" id="open-badge">0 alerte</span></div>
+              <div id="open-alerts"></div>
+            </div>
+            <div class="panel">
+              <div class="ph"><div><h3>Derniers événements</h3><p>Journal de la station</p></div></div>
+              <div class="pb" id="events-short"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Alertes -->
+      <section id="view-alerts" class="view hidden">
+        <div class="heading"><div><h1>Alertes</h1><p>Historique complet des signalements et des décisions des agents.</p></div>
+          <div class="actions"><select id="alert-filter"><option value="">Tous les statuts</option><option value="a_verifier">À vérifier</option><option value="confirme">Débris confirmé</option><option value="traite">Débris retiré</option><option value="faux_positif">Faux positif</option></select><a class="btn" href="/api/alerts.csv">Exporter CSV</a></div></div>
+        <div class="panel"><table class="table"><thead><tr><th>Image</th><th>ID</th><th>Heure</th><th>Capteur / zone</th><th>Objet</th><th>Confiance</th><th>Statut</th><th>Décision</th><th></th></tr></thead><tbody id="alerts-body"></tbody></table></div>
+      </section>
+
+      <!-- Journal -->
+      <section id="view-history" class="view hidden">
+        <div class="heading"><div><h1>Journal</h1><p>Alertes, décisions, pannes de capteurs et événements système (traçabilité).</p></div></div>
+        <div class="panel"><div class="pb" id="events-full"></div></div>
+      </section>
+
+      <!-- Capteurs -->
+      <section id="view-cameras" class="view hidden">
+        <div class="heading"><div><h1>Capteurs</h1><p>Caméras de piste connectées à la station. Toute source vidéo est acceptée : caméra IP (RTSP/HTTP), webcam ou fichier de test.</p></div></div>
+        <div class="layout">
+          <div class="panel"><table class="table"><thead><tr><th>Capteur</th><th>Zone</th><th>Type</th><th>Source</th><th>État</th><th>Analyse</th><th></th></tr></thead><tbody id="cams-body"></tbody></table></div>
+          <div class="panel">
+            <div class="ph"><div><h3>Ajouter un capteur</h3><p>Exemple téléphone (appli IP Webcam) : http://192.168.1.20:8080/video</p></div></div>
+            <form class="pb form" id="cam-form">
+              <label>Nom<input name="name" required placeholder="Caméra C-01"></label>
+              <label>Zone de piste<input name="zone" required placeholder="Piste 04 · secteur A"></label>
+              <label>Source<input name="source" required placeholder="rtsp://… · http://…/video · 0 (webcam)"></label>
+              <label>Type de capteur<select name="sensor"><option value="visible">Caméra visible</option><option value="thermique">Caméra thermique (IR)</option></select></label>
+              <label>Découpage en tuiles<select name="tiles"><option value="1">Aucun (rapide)</option><option value="2">2 × 2 (petits objets)</option><option value="3">3 × 3 (vue très large)</option></select></label>
+              <button class="btn primary" type="submit">Connecter le capteur</button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- Analyse d'image -->
+      <section id="view-analyse" class="view hidden">
+        <div class="heading"><div><h1>Analyse d'image</h1><p>Analyse ponctuelle d'une photo (drone de levée de doute, photo d'agent).</p></div></div>
+        <div class="layout">
+          <div class="panel"><div class="pb">
+            <div class="upload"><p>Choisir une image</p><input type="file" id="img-input" accept="image/*">
+              <label class="inline">Tuiles <select id="img-tiles"><option value="1">1</option><option value="2">2 × 2</option><option value="3">3 × 3</option></select></label></div>
+            <img id="img-result" class="media-preview hidden" alt="Résultat de l'analyse">
+          </div></div>
+          <div class="panel"><div class="ph"><div><h3>Résultat</h3><p id="img-meta">—</p></div></div><div class="pb" id="img-dets"><div class="empty">Aucune image analysée.</div></div></div>
+        </div>
+      </section>
+
+      <!-- Système -->
+      <section id="view-system" class="view hidden">
+        <div class="heading"><div><h1>Système</h1><p>État de la station au sol et paramètres du modèle.</p></div></div>
+        <div class="layout"><div class="panel"><div class="pb" id="sys"></div></div>
+          <div class="panel"><div class="ph"><div><h3>Règles d'alerte</h3></div></div><div class="pb help" id="rules"></div></div></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div id="modal" class="modal hidden"><div class="modal-box"><img id="modal-img" alt=""><div id="modal-cap" class="caption"></div><button class="btn" id="modal-close">Fermer</button></div></div>
+<script src="app.js"></script>
+</body>
+</html>
