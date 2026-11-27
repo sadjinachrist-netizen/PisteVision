@@ -1,0 +1,2 @@
+# Le Dockerfile doit garder des fins de ligne Unix (sinon les lignes continuées avec \ cassent la construction)
+Dockerfile text eol=lf
