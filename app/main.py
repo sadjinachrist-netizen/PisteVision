@@ -188,7 +188,10 @@ async def require_login(request: Request, call_next):
         if not user:
             return JSONResponse({"detail": "Connexion requise"}, status_code=401)
         request.state.user = user
-    return await call_next(request)
+    response = await call_next(request)
+    if path == "/" or path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache"  # toujours la dernière version de l'interface après une mise à jour
+    return response
 
 
 def user_of(request: Request) -> dict:
@@ -354,6 +357,8 @@ def add_camera(c: CameraIn, u: dict = Depends(need("camera_gerer"))):
     source = c.source.strip()
     if source == PUSH_PREFIX:
         source = f"{PUSH_PREFIX}-{uuid4().hex[:8]}"  # chaque téléphone a sa propre source
+    elif not source.isdigit() and "://" not in source and not Path(source).is_absolute() and (ROOT / source).exists():
+        source = str(ROOT / source)  # fichier de test : chemin relatif au projet, quel que soit le dossier de lancement
     # Deux capteurs sur la même source se disputent la caméra (images noires ou brouillées).
     used = next((x for x in S.db.cameras() if x["source"] == source), None)
     if used:

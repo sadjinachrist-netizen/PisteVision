@@ -1,100 +1,218 @@
-// PisteVision — tableau de bord opérateur (temps réel via Server-Sent Events)
+// PisteVision — tableau de bord de la station au sol (temps réel via Server-Sent Events)
 const $ = (s) => document.querySelector(s);
-const state = { alerts: new Map(), cameras: [], events: [], health: null, stats: null };
-const STATUS = {
-  a_verifier: ["À vérifier", "warn"],
-  confirme: ["Débris confirmé", "red"],
-  traite: ["Débris retiré", "green"],
-  faux_positif: ["Faux positif", ""],
-};
-const CAM_STATUS = { en_ligne: ["En ligne", "green"], hors_ligne: ["Hors ligne", "red"], connexion: ["Connexion…", "warn"], arretee: ["Arrêtée", ""] };
+const $$ = (s) => [...document.querySelectorAll(s)];
+const state = { me: null, alerts: new Map(), cameras: [], events: [], health: null, stats: null, tab: "", focus: null, es: null, timers: [] };
+
+const STATUS = { a_verifier: ["À vérifier", "amber"], confirme: ["Débris confirmé", "red"], traite: ["Débris retiré", "green"], faux_positif: ["Faux positif", ""] };
+const LEVEL = { urgent: ["Urgent", "red"], surveiller: ["À surveiller", "amber"] };
+const CAM_STATUS = { en_ligne: ["En ligne", "green"], hors_ligne: ["Hors ligne", "red"], connexion: ["Connexion…", "amber"], attente: ["En attente du téléphone", "amber"], arretee: ["Arrêtée", ""] };
+const ROLE = { admin: ["Administrateur", "orange"], agent: ["Agent", "blue"], observateur: ["Observateur", ""] };
+const EXTRA_NAMES = ["Bague", "Montre", "Canette", "Morceau de pneu", "Caillou", "Outil", "Bouteille", "Chiffon", "Coupe-ongles"];
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const hhmmss = (iso) => (iso ? iso.slice(11, 19) : "—");
 const pct = (x) => `${Math.round(x * 100)} %`;
+const can = (right) => !!state.me && state.me.droits.includes(right);
+const badge = (pair, fallback) => { const [t, c] = pair || [fallback, ""]; return `<span class="badge ${c}">${esc(t)}</span>`; };
 
-function operator() {
-  try { return localStorage.getItem("pv-operator") || ""; } catch { return ""; }
-}
-function setOperator() {
-  const name = prompt("Nom de l'opérateur (tracé dans les décisions) :", operator());
-  if (name === null) return;
-  try { localStorage.setItem("pv-operator", name.trim()); } catch {}
-  $("#op-name").textContent = name.trim() || "—";
-}
-
+class AuthError extends Error {}
 async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, credentials: "same-origin", ...opts });
+  if (r.status === 401 && path !== "/api/login") { showLogin("Session expirée : reconnectez-vous."); throw new AuthError("Connexion requise"); }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
 }
 
-// ---------- Navigation ----------
-const TITLES = { overview: "Vue d'ensemble", alerts: "Alertes", history: "Journal", cameras: "Capteurs", analyse: "Analyse d'image", system: "Système" };
+// ================= Connexion =================
+function showLogin(msg = "") {
+  stopLive();
+  state.me = null;
+  $("#app").classList.add("hidden");
+  $("#login").classList.remove("hidden");
+  $("#login-err").textContent = msg;
+}
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(e.target));
+  $("#login-err").textContent = "";
+  try {
+    state.me = await api("/api/login", { method: "POST", body: JSON.stringify(fd) });
+    e.target.reset();
+    startApp();
+  } catch (err) { $("#login-err").textContent = err.message; }
+});
+$("#logout").onclick = async () => { try { await api("/api/logout", { method: "POST" }); } catch {} showLogin(); };
+$("#me-pass").onclick = async () => {
+  const v = await ask({ title: "Changer mon mot de passe", fields: [
+    { name: "old_password", label: "Mot de passe actuel", type: "password" },
+    { name: "new_password", label: "Nouveau mot de passe (8 caractères minimum)", type: "password" }],
+    submit: (v) => api("/api/me/password", { method: "POST", body: JSON.stringify(v) }) });
+  if (v) { toast("Mot de passe modifié : reconnectez-vous."); showLogin(); }
+};
+
+// ================= Fenêtre de saisie =================
+function ask({ title, text = "", fields, okLabel = "Valider", submit }) {
+  return new Promise((resolve) => {
+    $("#ask-title").textContent = title;
+    $("#ask-text").textContent = text;
+    $("#ask-err").textContent = "";
+    $("#ask-ok").textContent = okLabel;
+    $("#ask-fields").innerHTML = fields.map((f) => `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || "text"}" value="${esc(f.value || "")}" ${f.list ? `list="${f.list}"` : ""} required></label>`).join("");
+    $("#ask").classList.remove("hidden");
+    setTimeout(() => $("#ask-fields input")?.focus(), 30);
+    const close = (v) => { $("#ask").classList.add("hidden"); $("#ask-form").onsubmit = null; $("#ask-cancel").onclick = null; resolve(v); };
+    $("#ask-cancel").onclick = () => close(null);
+    $("#ask-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const v = Object.fromEntries(new FormData(e.target));
+      try { if (submit) await submit(v); close(v); } catch (err) { $("#ask-err").textContent = err.message; }
+    };
+  });
+}
+
+// ================= Navigation =================
+const TITLES = { overview: "Vue d'ensemble", alerts: "Alertes", history: "Journal", cameras: "Capteurs", analyse: "Analyse d'image", users: "Comptes", system: "Système" };
 function show(view) {
-  document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
+  $$(".view").forEach((v) => v.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
-  document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  $$(".nav button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   $("#crumb").textContent = TITLES[view];
   if (view === "system") renderSystem();
+  if (view === "users") refreshUsers();
+  if (view === "alerts") refreshLearn();
 }
-document.querySelectorAll(".nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
+$$(".nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
 
-// ---------- Rendu ----------
-function statusBadge(s) {
-  const [t, c] = STATUS[s] || [s, ""];
-  return `<span class="badge ${c}">${t}</span>`;
-}
-function actionButtons(a) {
+// ================= Alertes =================
+function alertActions(a) {
+  if (!can("decider")) return "";
+  if (a.status === "confirme") return `<button class="smallbtn primary" data-act="traite" data-id="${a.id}">Débris retiré</button>`;
   if (a.status !== "a_verifier") return `<button class="smallbtn" data-act="a_verifier" data-id="${a.id}">Rouvrir</button>`;
-  return `<button class="smallbtn primary" data-act="confirme" data-id="${a.id}">Confirmer le débris</button>`
-    + `<button class="smallbtn" data-act="faux_positif" data-id="${a.id}">Faux positif</button>`;
+  const confirm = a.kind === "inconnu"
+    ? `<button class="smallbtn primary" data-name="${a.id}">Confirmer et nommer…</button>`
+    : `<button class="smallbtn primary" data-act="confirme" data-id="${a.id}">Confirmer le débris</button>`;
+  return confirm + `<button class="smallbtn" data-act="faux_positif" data-id="${a.id}">Faux positif</button>`;
 }
+const alertName = (a) => a.label_agent ? `${a.label_agent}` : a.label;
+const sortAlerts = (list) => list.sort((a, b) => (a.status === "a_verifier" && a.level === "urgent" ? 0 : 1) - (b.status === "a_verifier" && b.level === "urgent" ? 0 : 1) || b.created_at.localeCompare(a.created_at));
 
 function renderAlerts() {
-  const all = [...state.alerts.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const open = all.filter((a) => a.status === "a_verifier" || a.status === "confirme");
-  const nOpen = all.filter((a) => a.status === "a_verifier").length;
-  $("#nav-open").textContent = nOpen;
-  $("#k-open").textContent = nOpen;
-  $("#open-badge").textContent = `${nOpen} alerte${nOpen > 1 ? "s" : ""}`;
+  const all = [...state.alerts.values()];
+  const pending = all.filter((a) => a.status === "a_verifier");
+  const nUrgent = pending.filter((a) => a.level === "urgent").length;
+  const nWatch = pending.filter((a) => a.level !== "urgent").length;
+  const nUnknown = pending.filter((a) => a.kind === "inconnu").length;
+  $("#nav-open").textContent = pending.length;
+  $("#nav-open").classList.toggle("zero", !pending.length);
+  $("#k-urgent").textContent = nUrgent;
+  $("#k-watch").textContent = nWatch;
+  $("#k-unknown").textContent = `dont ${nUnknown} objet${nUnknown > 1 ? "s" : ""} inconnu${nUnknown > 1 ? "s" : ""}`;
+  $("#open-badge").textContent = `${pending.length} à vérifier`;
+  $("#open-badge").className = `badge ${nUrgent ? "red" : pending.length ? "amber" : ""}`;
+
+  let open = all.filter((a) => a.status === "a_verifier" || a.status === "confirme");
+  if (state.tab === "inconnu") open = open.filter((a) => a.kind === "inconnu");
+  else if (state.tab) open = open.filter((a) => a.level === state.tab);
   $("#open-alerts").innerHTML = open.length
-    ? open.slice(0, 8).map((a) => `
-      <div class="alert ${a._new ? "new" : ""}">
-        <img src="/api/alerts/${a.id}/image" data-zoom="${a.id}" alt="Capture ${a.id}">
+    ? sortAlerts(open).slice(0, 12).map((a) => `
+      <div class="alert ${a.kind === "inconnu" ? "inconnu" : a.level} ${a.status !== "a_verifier" ? "done" : ""} ${a._new ? "new" : ""}">
+        <img src="/api/alerts/${a.id}/image" data-zoom="${a.id}" alt="Capture ${a.id}" loading="lazy">
         <div>
-          <div class="alerttop"><span>${esc(a.id)} · ${esc(a.label)}</span>${statusBadge(a.status)}</div>
-          <div class="details"><b>Zone :</b> ${esc(a.zone)} · ${esc(a.camera_name)}<br><b>Heure :</b> ${hhmmss(a.created_at)} · vu à ${hhmmss(a.last_seen_at)}<br><b>Confiance du modèle :</b> ${pct(a.conf)}</div>
-          ${a.status === "confirme"
-            ? `<button class="smallbtn primary" data-act="traite" data-id="${a.id}">Débris retiré</button>`
-            : actionButtons(a)}
+          <div class="alerttop"><span>${esc(a.id)} · ${esc(alertName(a))}</span>${a.status === "a_verifier" ? badge(LEVEL[a.level]) : badge(STATUS[a.status])}</div>
+          <div class="details"><b>${esc(a.zone)}</b> · ${esc(a.camera_name)} · ${hhmmss(a.created_at)}<br>
+            ${a.kind === "inconnu" ? "Objet absent des 31 classes : repéré par comparaison avec la piste propre" : `Confiance du modèle : <b>${pct(a.conf)}</b>`}
+            ${a.decided_by ? `<br>Décision : ${esc(a.decided_by)} à ${hhmmss(a.decided_at)}` : ""}</div>
+          <div class="btns">${alertActions(a)}</div>
         </div>
       </div>`).join("")
-    : `<div class="empty">Aucune alerte en cours.<br>La piste est surveillée en continu.</div>`;
+    : `<div class="empty">Aucune alerte ${state.tab ? "dans cette catégorie" : "en cours"}.<br>La piste est surveillée en continu.</div>`;
 
-  const f = $("#alert-filter").value;
-  const rows = all.filter((a) => !f || a.status === f);
+  const fs = $("#f-status").value, fl = $("#f-level").value, fk = $("#f-kind").value;
+  const rows = all.filter((a) => (!fs || a.status === fs) && (!fl || a.level === fl) && (!fk || a.kind === fk))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
   $("#alerts-body").innerHTML = rows.length
     ? rows.map((a) => `<tr>
-        <td><img src="/api/alerts/${a.id}/image" data-zoom="${a.id}" alt=""></td>
+        <td><img src="/api/alerts/${a.id}/image" data-zoom="${a.id}" alt="" loading="lazy"></td>
         <td><b>${esc(a.id)}</b></td><td>${esc(a.created_at.replace("T", " "))}</td>
-        <td>${esc(a.camera_name)}<br><span class="muted">${esc(a.zone)}</span></td>
-        <td>${esc(a.label)}</td><td>${pct(a.conf)}</td><td>${statusBadge(a.status)}</td>
-        <td class="muted">${a.decided_by ? esc(a.decided_by) + "<br>" : ""}${a.decided_at ? hhmmss(a.decided_at) : "—"}</td>
-        <td>${a.status === "confirme" ? `<button class="smallbtn primary" data-act="traite" data-id="${a.id}">Débris retiré</button>` : actionButtons(a)}</td></tr>`).join("")
+        <td>${esc(a.camera_name)}<br><span class="tiny">${esc(a.zone)}</span></td>
+        <td>${esc(alertName(a))}${a.label_agent ? `<br><span class="tiny">détecté : ${esc(a.label)}</span>` : ""}<br><span class="tiny">${a.kind === "inconnu" ? "objet inconnu" : pct(a.conf)}</span></td>
+        <td>${badge(LEVEL[a.level])}</td><td>${badge(STATUS[a.status])}</td>
+        <td class="tiny">${a.decided_by ? esc(a.decided_by) + "<br>" : ""}${a.decided_at ? hhmmss(a.decided_at) : "—"}</td>
+        <td><div class="btns">${alertActions(a)}</div></td></tr>`).join("")
     : `<tr><td colspan="9" class="empty">Aucune alerte.</td></tr>`;
+  renderRunway();
+}
+$("#alert-tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tab]");
+  if (!b) return;
+  state.tab = b.dataset.tab;
+  $$("#alert-tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  renderAlerts();
+});
+["#f-status", "#f-level", "#f-kind"].forEach((s) => ($(s).onchange = renderAlerts));
+
+async function decide(id, status, label_agent = null) {
+  try {
+    const a = await api(`/api/alerts/${id}`, { method: "PATCH", body: JSON.stringify({ status, label_agent }) });
+    state.alerts.set(a.id, a);
+    renderAlerts();
+    refreshStats();
+  } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
 }
 
+// ================= Plan de piste =================
+function renderRunway() {
+  const svg = $("#runway");
+  if (!svg) return;
+  const cams = state.cameras;
+  const open = [...state.alerts.values()].filter((a) => a.status === "a_verifier");
+  const X0 = 60, X1 = 940, Y0 = 55, Y1 = 98;
+  let s = `<rect x="${X0}" y="${Y0}" width="${X1 - X0}" height="${Y1 - Y0}" rx="3" fill="#13273d" stroke="#5f7894" stroke-width="1.5"/>`;
+  for (let x = X0 + 70; x < X1 - 60; x += 46) s += `<rect x="${x}" y="${(Y0 + Y1) / 2 - 1.5}" width="24" height="3" fill="#c9d6e3" opacity=".8"/>`;
+  for (let k = 0; k < 6; k++) {
+    s += `<rect x="${X0 + 10}" y="${Y0 + 5 + k * 6.3}" width="26" height="3" fill="#c9d6e3" opacity=".75"/>`;
+    s += `<rect x="${X1 - 36}" y="${Y0 + 5 + k * 6.3}" width="26" height="3" fill="#c9d6e3" opacity=".75"/>`;
+  }
+  s += `<text x="${X0 + 44}" y="${(Y0 + Y1) / 2 + 5}" fill="#8ba3bc" font-size="14" font-weight="700">04</text><text x="${X1 - 64}" y="${(Y0 + Y1) / 2 + 5}" fill="#8ba3bc" font-size="14" font-weight="700">22</text>`;
+  if (!cams.length) s += `<text x="500" y="135" text-anchor="middle" fill="#8ba3bc" font-size="13">Aucune caméra : ajoutez un capteur pour la voir apparaître sur le plan.</text>`;
+  cams.forEach((c, i) => {
+    const x = cams.length === 1 ? 500 : 150 + (i * 700) / (cams.length - 1);
+    const up = i % 2 === 0;
+    const y = up ? 22 : 130;
+    const col = { en_ligne: "#2bb673", hors_ligne: "#ff4d55" }[c.status] || "#f5a524";
+    s += `<line x1="${x}" y1="${up ? y + 9 : y - 9}" x2="${x}" y2="${up ? Y0 : Y1}" stroke="${col}" stroke-dasharray="3 3" opacity=".7"/>`;
+    s += `<g class="rw-cam" data-cam="${c.id}"><circle class="node" cx="${x}" cy="${y}" r="8" fill="${col}" stroke="#07121f" stroke-width="3"/>`;
+    s += `<text x="${x + 14}" y="${y + 4}" fill="#e6eef6" font-size="12.5" font-weight="600">${esc(c.name)}</text>`;
+    s += `<text x="${x + 14}" y="${y + (up ? 18 : -12)}" fill="#8ba3bc" font-size="11">${esc(c.zone)}</text></g>`;
+    open.filter((a) => a.camera_id === c.id).forEach((a, k) => {
+      const ax = Math.max(X0 + 4, Math.min(X1 - 4, x + ((a.x1 + a.x2) / 2 / (a.frame_w || 1) - 0.5) * 90));
+      const ay = Y0 + 6 + (((a.y1 + a.y2) / 2) / (a.frame_h || 1)) * (Y1 - Y0 - 12);
+      const ac = a.kind === "inconnu" ? "#3b8edb" : a.level === "urgent" ? "#ff4d55" : "#f5a524";
+      s += `<g class="rw-cam" data-cam="${c.id}"><circle cx="${ax}" cy="${ay}" r="7" fill="${ac}" opacity=".25"><animate attributeName="r" values="6;12;6" dur="1.6s" repeatCount="indefinite"/></circle>`;
+      s += `<rect x="${ax - 4}" y="${ay - 4}" width="8" height="8" fill="none" stroke="${ac}" stroke-width="2"/></g>`;
+    });
+  });
+  svg.innerHTML = s;
+}
+$("#runway").addEventListener("click", (e) => {
+  const g = e.target.closest("[data-cam]");
+  if (!g) return;
+  state.focus = g.dataset.cam;
+  $$(".cam").forEach((el) => el.classList.toggle("focus", el.dataset.id === state.focus));
+  $(`.cam[data-id="${state.focus}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+});
+
+// ================= Caméras =================
 function renderCameras() {
   const cams = state.cameras;
   const online = cams.filter((c) => c.status === "en_ligne");
   $("#k-cams").textContent = `${online.length}/${cams.length}`;
   const lats = online.map((c) => c.latence_ms).filter((x) => x > 0);
-  $("#k-lat").textContent = lats.length ? `${Math.round(lats.reduce((a, b) => a + b, 0) / lats.length)} ms` : "— ms";
+  $("#k-lat").textContent = lats.length ? `${Math.round(lats.reduce((a, b) => a + b, 0) / lats.length)} ms` : "—";
 
   const grid = $("#cam-grid");
   if (!cams.length) {
-    grid.innerHTML = `<div class="empty">Aucun capteur connecté. Ajoutez une caméra dans <a href="#" data-goto="cameras">Capteurs</a>.</div>`;
+    grid.innerHTML = `<div class="empty">Aucun capteur connecté.${can("camera_gerer") ? ` Ajoutez une caméra dans <a href="#" data-goto="cameras">Capteurs</a>.` : ""}</div>`;
   } else {
     // On ne recrée pas les <img> MJPEG à chaque rafraîchissement (le flux serait coupé).
     const ids = cams.map((c) => String(c.id));
@@ -106,25 +224,30 @@ function renderCameras() {
         el = document.createElement("div");
         el.className = "cam";
         el.dataset.id = c.id;
-        el.innerHTML = `<div class="screen"></div><div class="cam-foot"></div>`;
+        el.innerHTML = `<div class="cam-head"></div><div class="screen"></div><div class="cam-foot"></div>`;
         grid.appendChild(el);
       }
+      el.classList.toggle("focus", state.focus === String(c.id));
       const screen = el.querySelector(".screen");
       const live = c.status === "en_ligne";
       if (live && !screen.querySelector("img")) screen.innerHTML = `<img src="/api/cameras/${c.id}/stream.mjpg" data-live="${c.id}" alt="Flux ${esc(c.name)}">`;
-      if (!live) screen.innerHTML = `<div class="offline">${c.status === "hors_ligne" ? "⚠ Capteur hors ligne<br><span class='tiny'>reconnexion automatique…</span>" : "Connexion au capteur…"}</div>`;
-      const [st, cls] = CAM_STATUS[c.status] || [c.status, ""];
-      el.querySelector(".cam-foot").innerHTML = `<b>${esc(c.name)}</b><span class="muted">${esc(c.zone)} · ${esc(c.sensor)}</span>
-        <span class="muted">${c.fps_analyse ?? 0} img/s · ${c.latence_ms ?? 0} ms · ${c.objets_en_observation ?? 0} en observation</span><span class="badge ${cls}">${st}</span>`;
+      if (!live) {
+        const msg = c.status === "hors_ligne" ? "⚠ Capteur hors ligne<br><span class='tiny'>reconnexion automatique…</span>"
+          : c.status === "attente" ? "En attente du téléphone<br><span class='tiny'>ouvrez la page Caméra et touchez Démarrer</span>" : "Connexion au capteur…";
+        if (screen.dataset.msg !== msg) { screen.innerHTML = `<div class="offline">${msg}</div>`; screen.dataset.msg = msg; }
+      } else screen.dataset.msg = "";
+      const cmp = c.comparaison;
+      const cmpTxt = !cmp ? "inconnus : désactivé" : { calibrage: "piste propre : calibrage…", perturbe: "image perturbée", actif: "comparaison active" }[cmp.etat];
+      el.querySelector(".cam-head").innerHTML = `<div><b>${esc(c.name)}</b> <span class="tiny">· ${esc(c.zone)}</span></div>${badge(CAM_STATUS[c.status], c.status)}`;
+      el.querySelector(".cam-foot").innerHTML = `<div class="stats"><span><b>${c.fps_analyse ?? 0}</b> img/s</span><span><b>${c.latence_ms ?? 0}</b> ms</span>
+        <span><b>${c.objets_en_observation ?? 0}</b> en observation</span><span><b>${c.inconnus_en_observation ?? 0}</b> inconnu(s)</span><span>${cmpTxt}</span></div>
+        ${can("camera_recaler") && cmp ? `<button class="smallbtn" data-recal="${c.id}" title="Reprendre l'image de référence quand la piste est vide">Recaler piste propre</button>` : ""}`;
     }
   }
 
-  // Mise à jour des lignes sur place : recréer les boutons toutes les 2 s faisait rater les clics sur « Retirer ».
+  // Tableau des capteurs : mis à jour sur place pour ne pas faire rater les clics.
   const body = $("#cams-body");
-  if (!cams.length) {
-    body.innerHTML = `<tr><td colspan="7" class="empty">Aucun capteur.</td></tr>`;
-    return;
-  }
+  if (!cams.length) { body.innerHTML = `<tr><td colspan="7" class="empty">Aucun capteur.</td></tr>`; return; }
   body.querySelectorAll("tr:not([data-id])").forEach((tr) => tr.remove());
   const camIds = cams.map((c) => String(c.id));
   body.querySelectorAll("tr[data-id]").forEach((tr) => { if (!camIds.includes(tr.dataset.id)) tr.remove(); });
@@ -133,113 +256,164 @@ function renderCameras() {
     if (!tr) {
       tr = document.createElement("tr");
       tr.dataset.id = c.id;
-      tr.innerHTML = `<td></td><td></td><td></td><td class="muted src"></td><td></td><td class="muted"></td>
-        <td><button class="smallbtn danger" data-delcam="${c.id}"></button></td>`;
+      tr.innerHTML = `<td></td><td></td><td></td><td class="tiny src"></td><td></td><td class="tiny"></td><td>${can("camera_gerer") ? `<button class="smallbtn danger" data-delcam="${c.id}"></button>` : ""}</td>`;
       body.appendChild(tr);
     }
-    const [st, cls] = CAM_STATUS[c.status] || [c.status, ""];
     const td = tr.children;
     td[0].innerHTML = `<b>${esc(c.name)}</b>`;
     td[1].textContent = c.zone;
-    td[2].textContent = c.sensor + (c.tiles > 1 ? ` · tuiles ${c.tiles}×${c.tiles}` : "");
+    td[2].textContent = c.sensor + (c.tiles > 1 ? ` · tuiles ${c.tiles}×${c.tiles}` : "") + (c.unknown ? " · inconnus" : "");
     td[3].innerHTML = `${esc(c.source_type || "")}<br>${esc(c.source)}`;
-    td[4].innerHTML = `<span class="badge ${cls}">${st}</span>`;
+    td[4].innerHTML = badge(CAM_STATUS[c.status], c.status);
     td[5].innerHTML = `${c.fps_analyse ?? 0} img/s<br>${c.latence_ms ?? 0} ms`;
-    td[6].firstElementChild.textContent = state.delArmed === String(c.id) ? "Confirmer ?" : "Retirer";
+    const del = td[6].firstElementChild;
+    if (del) del.textContent = state.delArmed === String(c.id) ? "Confirmer ?" : "Retirer";
   }
 }
 
+$("#src-kind").onchange = () => {
+  const k = $("#src-kind").value;
+  $("#src-wrap").classList.toggle("hidden", k === "navigateur");
+  $("#src-input").required = k !== "navigateur";
+  $("#src-input").placeholder = { reseau: "rtsp://192.168.1.20:554/flux · http://…/video", webcam: "0", fichier: "chemin/vers/video.mp4" }[k] || "";
+  if (k === "webcam" && !$("#src-input").value) $("#src-input").value = "0";
+};
+$("#cam-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(e.target));
+  const body = { name: fd.name, zone: fd.zone, sensor: fd.sensor, tiles: Number(fd.tiles), unknown: !!fd.unknown,
+    source: fd.kind === "navigateur" ? "navigateur" : (fd.source || "").trim() };
+  try {
+    await api("/api/cameras", { method: "POST", body: JSON.stringify(body) });
+    e.target.reset(); $("#src-kind").onchange();
+    refreshCameras();
+    toast(fd.kind === "navigateur" ? `Capteur « ${fd.name} » créé : ouvrez la page Caméra sur le téléphone.` : `Capteur « ${fd.name} » connecté`);
+  } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
+});
+
+// ================= Journal =================
 function eventRow(e) {
-  return `<div class="logrow"><span class="muted">${hhmmss(e.ts)}</span><span class="logdot ${e.type}"></span><div>${esc(e.message)}<small class="muted">${esc(e.type)}</small></div></div>`;
+  return `<div class="logrow"><span class="muted">${hhmmss(e.ts)}</span><span class="logdot ${esc(e.type)}"></span><div>${esc(e.message)}<small>${esc(e.type)}</small></div></div>`;
 }
 function renderEvents() {
-  $("#events-short").innerHTML = state.events.slice(0, 6).map(eventRow).join("") || `<div class="empty">Aucun événement.</div>`;
+  $("#events-short").innerHTML = state.events.slice(0, 7).map(eventRow).join("") || `<div class="empty">Aucun événement.</div>`;
   $("#events-full").innerHTML = state.events.map(eventRow).join("") || `<div class="empty">Aucun événement.</div>`;
 }
 
+// ================= Statistiques, système =================
 function renderStats() {
   const s = state.stats;
   if (!s) return;
-  $("#k-today").textContent = s.aujourdhui;
-  $("#k-fp").textContent = `Taux de faux positifs : ${s.taux_faux_positifs == null ? "—" : pct(s.taux_faux_positifs)}`;
+  $("#k-fph").textContent = s.faux_positifs_par_heure == null ? "—" : String(s.faux_positifs_par_heure).replace(".", ",");
+  const h = s.heures_camera;
+  $("#k-fph-sub").textContent = h >= 0.05 ? `${s.faux_positifs_session} sur ${h.toFixed(1).replace(".", ",")} h de surveillance` : "mesure en cours (moins de 3 min)";
 }
-
 function renderSystem() {
   const h = state.health;
   if (!h) return;
-  const m = h.modele;
-  const up = h.uptime_s;
+  const m = h.modele, up = h.uptime_s, r = h.reglages;
   $("#sys").innerHTML = `<div class="kv">
-    <div>État</div><div>${h.ok ? '<span class="badge green">Opérationnel</span>' : '<span class="badge red">Modèle absent</span>'}</div>
+    <div>État</div><div>${h.ok ? badge(["Opérationnel", "green"]) : badge(["Modèle absent", "red"])}</div>
     <div>Fonctionne depuis</div><div>${Math.floor(up / 3600)} h ${Math.floor((up % 3600) / 60)} min</div>
     <div>Capteurs en ligne</div><div>${h.cameras_en_ligne} / ${h.cameras_total}</div>
     <div>Modèle</div><div>${m ? esc(m.model) : "—"}</div>
     <div>Moteur d'inférence</div><div>${m ? esc(m.runtime) : "—"}</div>
     <div>Taille d'entrée</div><div>${m ? m.imgsz + " px" : "—"}</div>
     <div>Classes de débris</div><div>${m ? m.classes + " : " + esc(Object.values(m.names).join(", ")) : "—"}</div></div>`;
-  const r = h.reglages;
   $("#rules").innerHTML = `<p>1. Chaque capteur est analysé <b>${r.proc_fps} fois par seconde</b>, sur la dernière image reçue (pas de retard accumulé).</p>
-    <p>2. Une détection doit dépasser <b>${pct(r.conf)}</b> de confiance.</p>
-    <p>3. Une alerte n'est créée que si l'objet reste <b>visible et immobile pendant ${r.confirm_s} s</b> : un reflet, un oiseau ou un véhicule qui passe ne déclenchent pas d'alerte.</p>
-    <p>4. Les objets très grands (avion, véhicule) sont ignorés.</p>
-    <p>5. Un même objet n'est signalé qu'une fois tant que l'alerte n'est pas traitée.</p>
-    <p>6. <b>Aucune intervention sans validation humaine</b> : l'agent confirme ou rejette chaque alerte, et sa décision est journalisée.</p>`;
+    <p>2. <b>Débris connus</b> : une détection doit dépasser <b>${pct(r.conf)}</b> de confiance (seuil bas, pour ne rien rater).</p>
+    <p>3. <b>Objets inconnus</b> : chaque caméra compare l'image à sa référence « piste propre » ; une zone nouvelle et immobile est signalée même si le modèle ne la connaît pas.</p>
+    <p>4. Une alerte n'est créée que si l'objet reste <b>immobile pendant ${r.confirm_s} s</b> (${r.unknown_confirm_s} s pour un objet inconnu) et apparaît sur au moins la moitié des images : reflets, oiseaux et véhicules qui passent sont écartés.</p>
+    <p>5. <b>Deux niveaux</b> : <span class="badge red">Urgent</span> si le débris est connu avec au moins ${pct(r.urgent_conf)} de confiance (alarme sonore) ; <span class="badge amber">À surveiller</span> sinon, et pour tout objet inconnu.</p>
+    <p>6. Un même objet n'est signalé qu'une fois tant que l'alerte n'est pas traitée.</p>
+    <p>7. <b>Aucune intervention sans validation humaine</b> : l'agent confirme ou rejette chaque alerte ; sa décision est signée et journalisée. Les fausses alertes par heure sont mesurées en continu.</p>`;
+}
+async function refreshLearn() {
+  try {
+    const l = await api("/api/apprentissage");
+    $("#learn").innerHTML = l.images
+      ? `<b>${l.images}</b> image(s) prête(s) : ${l.positives} débris, ${l.negatives} faux positif(s).<br><span class="tiny">Noms : ${esc(l.noms.join(", ") || "—")}</span>`
+      : `<div class="empty">Aucune alerte décidée pour l'instant. Chaque décision d'agent ajoute un exemple ici.</div>`;
+  } catch {}
 }
 
-// ---------- Actions ----------
+// ================= Comptes =================
+async function refreshUsers() {
+  if (!can("comptes")) return;
+  try {
+    const users = await api("/api/users");
+    $("#users-body").innerHTML = users.map((u) => `<tr><td><b>${esc(u.full_name)}</b></td><td>${esc(u.username)}</td><td>${badge(ROLE[u.role], u.role)}</td>
+      <td class="tiny">${esc(u.created_at.replace("T", " ").slice(0, 16))}</td>
+      <td><div class="btns"><button class="smallbtn" data-resetpw="${u.id}" data-uname="${esc(u.username)}">Mot de passe</button>
+      ${u.id !== state.me.id ? `<button class="smallbtn danger" data-deluser="${u.id}">${state.delUser === String(u.id) ? "Confirmer ?" : "Supprimer"}</button>` : ""}</div></td></tr>`).join("");
+  } catch {}
+}
+$("#user-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(e.target));
+  try {
+    await api("/api/users", { method: "POST", body: JSON.stringify(fd) });
+    e.target.reset();
+    toast(`Compte « ${fd.username} » créé`);
+    refreshUsers();
+  } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
+});
+
+// ================= Clics =================
 document.addEventListener("click", async (e) => {
-  const t = e.target;
-  if (t.dataset.act) {
-    try {
-      const a = await api(`/api/alerts/${t.dataset.id}`, { method: "PATCH", body: JSON.stringify({ status: t.dataset.act, decided_by: operator() || null }) });
-      state.alerts.set(a.id, a);
-      renderAlerts();
-      refreshStats();
-    } catch (err) { toast(err.message); }
-  } else if (t.dataset.zoom) {
-    const a = state.alerts.get(t.dataset.zoom);
+  const t = e.target.closest("[data-act],[data-name],[data-zoom],[data-live],[data-delcam],[data-recal],[data-goto],[data-resetpw],[data-deluser]");
+  if (!t) return;
+  const d = t.dataset;
+  if (d.act) decide(d.id, d.act);
+  else if (d.name) {
+    const a = state.alerts.get(d.name);
+    const v = await ask({ title: `Confirmer ${d.name} et nommer l'objet`, okLabel: "Confirmer le débris",
+      text: "Ce nom sera utilisé pour le prochain réentraînement du modèle. Choisissez une classe existante ou tapez un nouveau nom.",
+      fields: [{ name: "label", label: "Nom de l'objet", list: "class-names", value: a?.label_agent || "" }] });
+    if (v) decide(d.name, "confirme", v.label);
+  } else if (d.zoom) {
+    const a = state.alerts.get(d.zoom);
     $("#modal-img").src = t.src;
-    $("#modal-cap").innerHTML = a ? `<span>${esc(a.id)} · ${esc(a.label)} · ${pct(a.conf)}</span><span>${esc(a.zone)} · ${esc(a.created_at.replace("T", " "))}</span>` : "";
+    $("#modal-cap").innerHTML = a ? `<span>${esc(a.id)} · ${esc(alertName(a))} · ${a.kind === "inconnu" ? "objet inconnu" : pct(a.conf)}</span><span>${esc(a.zone)} · ${esc(a.created_at.replace("T", " "))}</span>` : "";
     $("#modal").classList.remove("hidden");
-  } else if (t.dataset.live) {
+  } else if (d.live) {
     $("#modal-img").src = t.src;
     $("#modal-cap").textContent = "Flux en direct";
     $("#modal").classList.remove("hidden");
-  } else if (t.dataset.delcam) {
+  } else if (d.recal) {
+    try { await api(`/api/cameras/${d.recal}/recaler`, { method: "POST" }); toast("Référence en cours de recalage : gardez la piste vide 3 secondes."); } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
+  } else if (d.delcam) {
     // Confirmation en deux clics dans la page : confirm() est bloqué par certains navigateurs intégrés.
-    if (state.delArmed !== t.dataset.delcam) {
-      state.delArmed = t.dataset.delcam;
-      t.textContent = "Confirmer ?";
-      setTimeout(() => { if (state.delArmed === t.dataset.delcam) { state.delArmed = null; renderCameras(); } }, 8000);
+    if (state.delArmed !== d.delcam) {
+      state.delArmed = d.delcam; t.textContent = "Confirmer ?";
+      setTimeout(() => { if (state.delArmed === d.delcam) { state.delArmed = null; renderCameras(); } }, 8000);
       return;
     }
     state.delArmed = null;
-    try {
-      await api(`/api/cameras/${t.dataset.delcam}`, { method: "DELETE" });
-      toast("Capteur retiré");
-    } catch (err) { toast(err.message); }
+    try { await api(`/api/cameras/${d.delcam}`, { method: "DELETE" }); toast("Capteur retiré"); } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
     refreshCameras();
-  } else if (t.dataset.goto) {
-    e.preventDefault();
-    show(t.dataset.goto);
+  } else if (d.goto) {
+    e.preventDefault(); show(d.goto);
+  } else if (d.resetpw) {
+    const v = await ask({ title: `Nouveau mot de passe pour « ${d.uname} »`, text: "Ses sessions ouvertes seront fermées.",
+      fields: [{ name: "password", label: "Nouveau mot de passe (8 caractères minimum)", type: "password" }],
+      submit: (v) => api(`/api/users/${d.resetpw}/password`, { method: "POST", body: JSON.stringify(v) }) });
+    if (v) toast("Mot de passe réinitialisé");
+  } else if (d.deluser) {
+    if (state.delUser !== d.deluser) {
+      state.delUser = d.deluser; t.textContent = "Confirmer ?";
+      setTimeout(() => { if (state.delUser === d.deluser) { state.delUser = null; refreshUsers(); } }, 8000);
+      return;
+    }
+    state.delUser = null;
+    try { await api(`/api/users/${d.deluser}`, { method: "DELETE" }); toast("Compte supprimé"); } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
+    refreshUsers();
   }
 });
 $("#modal-close").onclick = () => { $("#modal").classList.add("hidden"); $("#modal-img").src = ""; };
-$("#alert-filter").onchange = renderAlerts;
-$("#op-edit").onclick = (e) => { e.preventDefault(); setOperator(); };
+$("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") $("#modal-close").onclick(); });
 
-$("#cam-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const fd = Object.fromEntries(new FormData(e.target));
-  fd.tiles = Number(fd.tiles);
-  try {
-    await api("/api/cameras", { method: "POST", body: JSON.stringify(fd) });
-    e.target.reset();
-    refreshCameras();
-    toast(`Capteur « ${fd.name} » connecté`);
-  } catch (err) { toast(err.message); }
-});
-
+// ================= Analyse d'image =================
 $("#img-input").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -247,7 +421,8 @@ $("#img-input").addEventListener("change", async (e) => {
   body.append("file", file);
   $("#img-meta").textContent = "Analyse en cours…";
   try {
-    const r = await fetch(`/api/detect?tiles=${$("#img-tiles").value}`, { method: "POST", body });
+    const r = await fetch(`/api/detect?tiles=${$("#img-tiles").value}`, { method: "POST", body, credentials: "same-origin" });
+    if (r.status === 401) return showLogin("Session expirée : reconnectez-vous.");
     if (!r.ok) throw new Error((await r.json()).detail);
     const d = await r.json();
     $("#img-result").src = d.image;
@@ -255,12 +430,12 @@ $("#img-input").addEventListener("change", async (e) => {
     $("#img-meta").textContent = `${d.detections.length} objet(s) · ${d.latence_ms} ms · ${d.taille[0]}×${d.taille[1]} px`;
     $("#img-dets").innerHTML = d.detections.length
       ? `<table class="table"><thead><tr><th>Objet</th><th>Confiance</th><th>Boîte (px)</th></tr></thead><tbody>${d.detections
-          .map((x) => `<tr><td>${esc(x.label)}</td><td>${pct(x.conf)}</td><td class="muted">${x.x1}, ${x.y1} → ${x.x2}, ${x.y2}</td></tr>`).join("")}</tbody></table>`
+          .map((x) => `<tr><td>${esc(x.label)}</td><td>${pct(x.conf)}</td><td class="tiny">${x.x1}, ${x.y1} → ${x.x2}, ${x.y2}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Aucun débris détecté au-dessus du seuil.</div>`;
   } catch (err) { $("#img-meta").textContent = "Erreur : " + err.message; }
 });
 
-// ---------- Notifications ----------
+// ================= Notifications =================
 let toastTimer;
 function toast(msg) {
   const el = $("#toast");
@@ -269,17 +444,20 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (el.style.display = "none"), 6000);
 }
-function beep() {
+function beep(urgent) {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.value = 880; g.gain.value = 0.08;
-    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.25);
+    const tones = urgent ? [[880, 0], [660, 0.28], [880, 0.56]] : [[520, 0]];
+    for (const [f, t0] of tones) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f; g.gain.value = urgent ? 0.09 : 0.05;
+      o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t0); o.stop(ctx.currentTime + t0 + 0.22);
+    }
   } catch {}
 }
 
-// ---------- Données ----------
-async function refreshCameras() { try { state.cameras = await api("/api/cameras"); renderCameras(); } catch {} }
+// ================= Données en direct =================
+async function refreshCameras() { try { state.cameras = await api("/api/cameras"); renderCameras(); renderRunway(); } catch {} }
 async function refreshStats() { try { state.stats = await api("/api/stats"); renderStats(); } catch {} }
 async function refreshHealth() {
   try {
@@ -289,19 +467,38 @@ async function refreshHealth() {
   } catch {}
 }
 
-async function init() {
-  $("#op-name").textContent = operator() || "—";
+function stopLive() {
+  state.timers.forEach(clearInterval);
+  state.timers = [];
+  if (state.es) { state.es.close(); state.es = null; }
+}
+
+async function startApp() {
+  $("#login").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  const me = state.me;
+  $("#me-name").textContent = me.full_name;
+  $("#me-role").outerHTML = `<span id="me-role">${badge(ROLE[me.role], me.role)}</span>`;
+  $$("[data-right]").forEach((el) => el.classList.toggle("hidden", !can(el.dataset.right)));
+  $("#cam-url").textContent = `${location.origin}/camera.html`;
   $("#today").textContent = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  setInterval(() => ($("#clock").textContent = new Date().toLocaleTimeString("fr-FR")), 1000);
-  const [alerts, events] = await Promise.all([api("/api/alerts"), api("/api/events")]);
+  if (!$("#src-kind").dataset.ready) { $("#src-kind").onchange(); $("#src-kind").dataset.ready = "1"; }
+  show("overview");
+
+  stopLive();
+  const [alerts, events, health] = await Promise.all([api("/api/alerts"), api("/api/events"), api("/api/health")]);
+  state.alerts.clear();
   alerts.forEach((a) => state.alerts.set(a.id, a));
   state.events = events;
+  state.health = health;
+  const names = Object.values(health.modele?.names || {});
+  $("#class-names").innerHTML = [...EXTRA_NAMES, ...names].map((n) => `<option value="${esc(n)}">`).join("");
   renderAlerts(); renderEvents();
   refreshCameras(); refreshStats(); refreshHealth();
-  setInterval(refreshCameras, 2000);
-  setInterval(refreshHealth, 10000);
+  state.timers.push(setInterval(refreshCameras, 2000), setInterval(refreshHealth, 10000), setInterval(refreshStats, 15000));
 
   const es = new EventSource("/api/stream");
+  state.es = es;
   es.addEventListener("hello", () => { $("#conn").textContent = "Connecté au serveur"; $("#conn").className = "conn on"; });
   es.onerror = () => { $("#conn").textContent = "Serveur injoignable — reconnexion…"; $("#conn").className = "conn off"; };
   es.addEventListener("alert", (m) => {
@@ -311,10 +508,23 @@ async function init() {
     state.alerts.set(a.id, a);
     renderAlerts();
     refreshStats();
-    if (isNew) { toast(`Nouvelle alerte ${a.id} : ${a.label} — ${a.zone}`); beep(); }
+    if (isNew) {
+      const what = a.kind === "inconnu" ? "objet inconnu" : a.label;
+      toast(`${a.level === "urgent" ? "ALERTE URGENTE" : "À surveiller"} ${a.id} : ${what} — ${a.zone}`);
+      beep(a.level === "urgent");
+    }
     a._new = false;
   });
   es.addEventListener("camera", () => refreshCameras());
   es.addEventListener("event", (m) => { state.events.unshift(JSON.parse(m.data)); state.events = state.events.slice(0, 200); renderEvents(); });
 }
-init();
+
+setInterval(() => ($("#clock").textContent = new Date().toLocaleTimeString("fr-FR")), 1000);
+(async () => {
+  try {
+    const r = await fetch("/api/me", { credentials: "same-origin" });
+    if (!r.ok) return showLogin();
+    state.me = await r.json();
+    startApp();
+  } catch { showLogin("Serveur injoignable."); }
+})();

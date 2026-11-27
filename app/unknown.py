@@ -28,7 +28,7 @@ UNKNOWN_LABEL = "Objet inconnu"
 
 class ChangeDetector:
     def __init__(self, work_width: int = 320, calib_frames: int = 8, diff_threshold: int = 28,
-                 min_area_frac: float = 0.0006, max_area_frac: float = 0.2, global_change_frac: float = 0.3,
+                 min_area_frac: float = 0.0006, max_area_frac: float = 0.1, global_change_frac: float = 0.25,
                  learn_rate: float = 0.03, auto_recal_s: float = 3.0):
         self.work_width = work_width
         self.calib_frames = calib_frames
