@@ -1,4 +1,4 @@
-"""Registre des alertes et du journal d'événements (SQLite).
+"""Registre des alertes, du journal, des comptes et des sessions (SQLite).
 
 SQLite suffit pour une station au sol : un seul fichier, aucun serveur à
 administrer, fonctionne sans connexion internet.
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCHEMA = """
@@ -46,9 +46,32 @@ CREATE TABLE IF NOT EXISTS events (
     alert_id TEXT,
     message TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    pw_hash TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
 """
 
+# Colonnes ajoutées après la première version : ajoutées à la volée sur une base existante.
+MIGRATIONS = {
+    "cameras": {"unknown": "INTEGER NOT NULL DEFAULT 1"},
+    "alerts": {"kind": "TEXT NOT NULL DEFAULT 'connu'", "level": "TEXT NOT NULL DEFAULT 'urgent'",
+               "label_agent": "TEXT", "raw": "TEXT"},
+}
+
 STATUSES = {"a_verifier", "confirme", "faux_positif", "traite"}
+ROLES = ("admin", "agent", "observateur")
 
 
 def now_iso() -> str:
@@ -63,6 +86,11 @@ class Database:
         self.lock = threading.Lock()
         with self.lock:
             self.conn.executescript(SCHEMA)
+            for table, cols in MIGRATIONS.items():
+                have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                for col, decl in cols.items():
+                    if col not in have:
+                        self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
             self.conn.commit()
 
     def _q(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -75,14 +103,19 @@ class Database:
     def cameras(self) -> list[dict]:
         return self._q("SELECT * FROM cameras ORDER BY id")
 
-    def add_camera(self, name: str, zone: str, source: str, sensor: str = "visible", tiles: int = 1) -> dict:
+    def camera(self, cid: int) -> dict | None:
+        rows = self._q("SELECT * FROM cameras WHERE id = ?", (cid,))
+        return rows[0] if rows else None
+
+    def add_camera(self, name: str, zone: str, source: str, sensor: str = "visible", tiles: int = 1,
+                   unknown: bool = True) -> dict:
         with self.lock:
             cur = self.conn.execute(
-                "INSERT INTO cameras (name, zone, source, sensor, tiles, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (name, zone, source, sensor, tiles, now_iso()))
+                "INSERT INTO cameras (name, zone, source, sensor, tiles, unknown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (name, zone, source, sensor, tiles, int(unknown), now_iso()))
             self.conn.commit()
             cid = cur.lastrowid
-        return self._q("SELECT * FROM cameras WHERE id = ?", (cid,))[0]
+        return self.camera(cid)
 
     def delete_camera(self, cid: int) -> None:
         self._q("DELETE FROM cameras WHERE id = ?", (cid,))
@@ -113,22 +146,44 @@ class Database:
     def touch_alert(self, aid: str) -> None:
         self._q("UPDATE alerts SET last_seen_at = ? WHERE id = ?", (now_iso(), aid))
 
-    def decide(self, aid: str, status: str, by: str | None, note: str | None) -> dict | None:
-        self._q("UPDATE alerts SET status = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?",
-                (status, by, now_iso(), note, aid))
+    def decide(self, aid: str, status: str, by: str | None, note: str | None, label_agent: str | None = None) -> dict | None:
+        if label_agent:
+            self._q("UPDATE alerts SET status = ?, decided_by = ?, decided_at = ?, note = ?, label_agent = ? WHERE id = ?",
+                    (status, by, now_iso(), note, label_agent, aid))
+        else:
+            self._q("UPDATE alerts SET status = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?",
+                    (status, by, now_iso(), note, aid))
         return self.alert(aid)
 
-    def stats(self) -> dict:
+    def learning_rows(self) -> list[dict]:
+        """Alertes décidées par un agent et dont l'image brute est conservée (file « à apprendre »)."""
+        return self._q("SELECT * FROM alerts WHERE raw IS NOT NULL AND status IN ('confirme', 'traite', 'faux_positif') "
+                       "ORDER BY created_at")
+
+    def stats(self, since_iso: str, camera_hours: float) -> dict:
         by_status = {r["status"]: r["n"] for r in self._q("SELECT status, COUNT(*) AS n FROM alerts GROUP BY status")}
-        by_label = self._q("SELECT label, COUNT(*) AS n FROM alerts GROUP BY label ORDER BY n DESC LIMIT 10")
+        by_label = self._q("SELECT COALESCE(label_agent, label) AS label, COUNT(*) AS n FROM alerts "
+                           "GROUP BY COALESCE(label_agent, label) ORDER BY n DESC LIMIT 10")
         today = datetime.now().date().isoformat()
         n_today = self._q("SELECT COUNT(*) AS n FROM alerts WHERE created_at >= ?", (today,))[0]["n"]
+        open_by_level = {r["level"]: r["n"] for r in self._q(
+            "SELECT level, COUNT(*) AS n FROM alerts WHERE status = 'a_verifier' GROUP BY level")}
+        n_unknown_open = self._q("SELECT COUNT(*) AS n FROM alerts WHERE status = 'a_verifier' AND kind = 'inconnu'")[0]["n"]
+        fp_session = self._q("SELECT COUNT(*) AS n FROM alerts WHERE status = 'faux_positif' AND created_at >= ?",
+                             (since_iso,))[0]["n"]
         decided = by_status.get("confirme", 0) + by_status.get("traite", 0) + by_status.get("faux_positif", 0)
         return {
             "par_statut": by_status,
             "par_classe": by_label,
             "aujourdhui": n_today,
+            "ouvertes_urgentes": open_by_level.get("urgent", 0),
+            "ouvertes_a_surveiller": open_by_level.get("surveiller", 0),
+            "ouvertes_inconnues": n_unknown_open,
             "taux_faux_positifs": round(by_status.get("faux_positif", 0) / decided, 3) if decided else None,
+            # Fausses alertes par heure et par caméra, mesurées depuis le démarrage du serveur.
+            "heures_camera": round(camera_hours, 4),
+            "faux_positifs_session": fp_session,
+            "faux_positifs_par_heure": round(fp_session / camera_hours, 2) if camera_hours >= 0.05 else None,
         }
 
     # Journal
@@ -143,3 +198,47 @@ class Database:
 
     def events(self, limit: int = 100) -> list[dict]:
         return self._q("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
+
+    # Comptes
+    def users(self) -> list[dict]:
+        return self._q("SELECT id, username, full_name, role, active, created_at FROM users ORDER BY id")
+
+    def user_by_name(self, username: str) -> dict | None:
+        rows = self._q("SELECT * FROM users WHERE username = ?", (username,))
+        return rows[0] if rows else None
+
+    def user(self, uid: int) -> dict | None:
+        rows = self._q("SELECT * FROM users WHERE id = ?", (uid,))
+        return rows[0] if rows else None
+
+    def count_users(self) -> int:
+        return self._q("SELECT COUNT(*) AS n FROM users")[0]["n"]
+
+    def add_user(self, username: str, full_name: str, role: str, pw_hash: str) -> dict:
+        self._q("INSERT INTO users (username, full_name, role, pw_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                (username, full_name, role, pw_hash, now_iso()))
+        u = self.user_by_name(username)
+        return {k: u[k] for k in ("id", "username", "full_name", "role", "active", "created_at")}
+
+    def set_password(self, uid: int, pw_hash: str) -> None:
+        self._q("UPDATE users SET pw_hash = ? WHERE id = ?", (pw_hash, uid))
+        self._q("DELETE FROM sessions WHERE user_id = ?", (uid,))
+
+    def delete_user(self, uid: int) -> None:
+        self._q("DELETE FROM sessions WHERE user_id = ?", (uid,))
+        self._q("DELETE FROM users WHERE id = ?", (uid,))
+
+    # Sessions
+    def add_session(self, token: str, uid: int, hours: float) -> None:
+        exp = (datetime.now() + timedelta(hours=hours)).isoformat(timespec="seconds")
+        self._q("DELETE FROM sessions WHERE expires_at < ?", (now_iso(),))
+        self._q("INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token, uid, now_iso(), exp))
+
+    def session_user(self, token: str) -> dict | None:
+        rows = self._q("SELECT u.id, u.username, u.full_name, u.role, u.active FROM sessions s "
+                       "JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?", (token, now_iso()))
+        return rows[0] if rows and rows[0]["active"] else None
+
+    def delete_session(self, token: str) -> None:
+        self._q("DELETE FROM sessions WHERE token = ?", (token,))

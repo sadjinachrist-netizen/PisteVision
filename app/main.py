@@ -1,7 +1,7 @@
 """PisteVision — serveur de la station au sol.
 
 Lance :  uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 2
-Puis ouvre http://localhost:8000
+Puis ouvre http://localhost:8000 (le mot de passe administrateur s'affiche dans la console au premier lancement).
 """
 from __future__ import annotations
 
@@ -12,32 +12,41 @@ import io
 import json
 import os
 import time
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .camera import CameraWorker
-from .db import STATUSES, Database, now_iso
+from . import auth
+from .camera import PUSH_PREFIX, CameraWorker
+from .db import ROLES, STATUSES, Database, now_iso
 from .detector import YoloOnnxDetector, draw
 from .tracker import Track, iou
+from .unknown import UNKNOWN_LABEL
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = Path(os.getenv("PV_RUNTIME", ROOT / "runtime"))
 SNAPSHOTS = RUNTIME / "snapshots"
+RAW = RUNTIME / "raw"
 MODEL_PATH = Path(os.getenv("PV_MODEL", ROOT / "models" / "pistevision_yolov8n.onnx"))
+DEMO_VIDEO = Path(os.getenv("PV_DEMO_VIDEO", ROOT / "runtime" / "test_piste.mp4"))
 SETTINGS = {
     "conf": float(os.getenv("PV_CONF", 0.35)),
+    "urgent_conf": float(os.getenv("PV_URGENT_CONF", 0.6)),
     "proc_fps": float(os.getenv("PV_FPS", 4)),
     "confirm_s": float(os.getenv("PV_CONFIRM_S", 2.0)),
+    "unknown_confirm_s": float(os.getenv("PV_UNKNOWN_CONFIRM_S", 3.0)),
     "forget_s": float(os.getenv("PV_FORGET_S", 3.0)),
 }
+MAX_FRAME_BYTES = 2_000_000
 
 
 class Broadcaster:
@@ -61,6 +70,8 @@ class State:
     workers: dict[int, CameraWorker] = {}
     bus = Broadcaster()
     started = time.time()
+    started_iso = now_iso()
+    limiter = auth.LoginLimiter()
 
 
 S = State()
@@ -70,7 +81,12 @@ def log(type_: str, message: str, camera_id: int | None = None, alert_id: str | 
     S.bus.publish("event", S.db.log(type_, message, camera_id, alert_id))
 
 
-def on_confirmed(w: CameraWorker, t: Track, frame: np.ndarray) -> None:
+def alert_level(kind: str, conf: float) -> str:
+    """Deux niveaux : « urgent » (débris connu, confiance haute) et « à surveiller » (doute ou objet inconnu)."""
+    return "urgent" if kind == "connu" and conf >= SETTINGS["urgent_conf"] else "surveiller"
+
+
+def on_confirmed(w: CameraWorker, t: Track, frame: np.ndarray, kind: str) -> None:
     # Même objet déjà signalé et pas encore traité : on ne recrée pas d'alerte.
     # Même endroit (recouvrement) ou objet voisin signalé il y a moins de 2 minutes.
     H, W = frame.shape[:2]
@@ -84,21 +100,28 @@ def on_confirmed(w: CameraWorker, t: Track, frame: np.ndarray) -> None:
             return
     aid = S.db.next_alert_id()
     t.alert_id = aid
+    SNAPSHOTS.mkdir(parents=True, exist_ok=True)
+    RAW.mkdir(parents=True, exist_ok=True)
+    # Image brute (sans cadre) gardée pour la file « à apprendre » ; image annotée pour l'agent.
+    cv2.imwrite(str(RAW / f"{aid}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
     snap = frame.copy()
     x1, y1, x2, y2 = map(int, t.box)
-    cv2.rectangle(snap, (x1, y1), (x2, y2), (40, 40, 220), 3)
-    SNAPSHOTS.mkdir(parents=True, exist_ok=True)
+    cv2.rectangle(snap, (x1, y1), (x2, y2), (30, 120, 210) if kind == "inconnu" else (40, 40, 220), 3)
     cv2.imwrite(str(SNAPSHOTS / f"{aid}.jpg"), snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
     ts = now_iso()
+    conf = round(t.best_conf, 3)
+    level = alert_level(kind, conf)
     alert = S.db.add_alert({
         "id": aid, "camera_id": w.id, "camera_name": w.cam["name"], "zone": w.cam["zone"],
-        "label": t.label, "conf": round(t.best_conf, 3),
+        "label": t.label if kind == "connu" else UNKNOWN_LABEL, "conf": conf,
         "x1": round(t.box[0], 1), "y1": round(t.box[1], 1), "x2": round(t.box[2], 1), "y2": round(t.box[3], 1),
-        "frame_w": frame.shape[1], "frame_h": frame.shape[0], "snapshot": f"{aid}.jpg",
-        "created_at": ts, "last_seen_at": ts,
+        "frame_w": W, "frame_h": H, "snapshot": f"{aid}.jpg", "raw": f"{aid}.jpg",
+        "created_at": ts, "last_seen_at": ts, "kind": kind, "level": level,
     })
     S.bus.publish("alert", alert)
-    log("alerte", f"{aid} : {t.label} ({t.best_conf:.0%}) immobile depuis {t.last_seen - t.first_seen:.1f} s — vérification requise",
+    what = f"{t.label} ({t.best_conf:.0%})" if kind == "connu" else "objet inconnu (absent des 31 classes)"
+    niveau = "URGENT" if level == "urgent" else "à surveiller"
+    log("alerte", f"{aid} [{niveau}] : {what} immobile depuis {t.last_seen - t.first_seen:.1f} s — vérification requise",
         w.id, aid)
 
 
@@ -125,11 +148,18 @@ def start_worker(cam: dict) -> None:
 async def lifespan(app: FastAPI):
     S.bus.loop = asyncio.get_running_loop()
     S.db = Database(RUNTIME / "pistevision.db")
+    msg = auth.bootstrap_admin(S.db, RUNTIME / "admin_password.txt")
+    if msg:
+        log("systeme", msg)
     if MODEL_PATH.exists():
         S.detector = YoloOnnxDetector(str(MODEL_PATH), conf=SETTINGS["conf"])
         log("systeme", f"Modèle chargé : {MODEL_PATH.name} ({len(S.detector.names)} classes)")
     else:
         log("panne", f"Modèle introuvable : {MODEL_PATH} — aucune détection possible")
+    # Instance de démonstration : une caméra de test tourne dès le démarrage (vidéo en boucle).
+    if os.getenv("PV_DEMO") == "1" and not S.db.cameras() and DEMO_VIDEO.exists():
+        S.db.add_camera("Caméra démo", "Piste 04 · secteur A", str(DEMO_VIDEO), "visible", 1, unknown=False)
+        log("systeme", "Caméra de démonstration ajoutée (vidéo de test en boucle)")
     for cam in S.db.cameras():
         if cam["enabled"]:
             start_worker(cam)
@@ -138,7 +168,156 @@ async def lifespan(app: FastAPI):
         w.stop()
 
 
-app = FastAPI(title="PisteVision", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="PisteVision", version="0.2.0", lifespan=lifespan)
+
+
+# ---------- Authentification ----------
+PUBLIC_API = {"/api/login", "/api/health"}
+
+
+def is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https")
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in PUBLIC_API:
+        token = request.cookies.get(auth.COOKIE)
+        user = S.db.session_user(token) if token else None
+        if not user:
+            return JSONResponse({"detail": "Connexion requise"}, status_code=401)
+        request.state.user = user
+    return await call_next(request)
+
+
+def user_of(request: Request) -> dict:
+    return request.state.user
+
+
+def need(right: str):
+    def dep(request: Request) -> dict:
+        u = request.state.user
+        if u["role"] not in auth.CAN[right]:
+            raise HTTPException(403, "Votre rôle ne permet pas cette action")
+        return u
+    return dep
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request):
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    if S.limiter.blocked(ip):
+        raise HTTPException(429, "Trop d'essais. Réessayez dans quelques minutes.")
+    u = S.db.user_by_name(body.username.strip().lower())
+    if not u or not u["active"] or not auth.check_password(body.password, u["pw_hash"]):
+        S.limiter.fail(ip)
+        raise HTTPException(401, "Identifiant ou mot de passe incorrect")
+    S.limiter.reset(ip)
+    token = auth.new_token()
+    S.db.add_session(token, u["id"], auth.SESSION_HOURS)
+    log("connexion", f"{u['full_name']} ({u['role']}) s'est connecté")
+    resp = JSONResponse(auth.public_user(u))
+    https = is_https(request)
+    # SameSite=None (avec Secure) permet aussi l'affichage dans la page d'un hébergeur (iframe).
+    resp.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_HOURS * 3600, httponly=True, secure=https,
+                    samesite="none" if https else "lax", path="/")
+    return resp
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    S.db.delete_session(request.cookies.get(auth.COOKIE, ""))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.COOKIE, path="/")
+    return resp
+
+
+@app.get("/api/me")
+def me(u: dict = Depends(user_of)):
+    return auth.public_user(u)
+
+
+class PasswordIn(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@app.post("/api/me/password")
+def change_password(body: PasswordIn, u: dict = Depends(user_of)):
+    full = S.db.user(u["id"])
+    if not auth.check_password(body.old_password, full["pw_hash"]):
+        raise HTTPException(400, "Mot de passe actuel incorrect")
+    err = auth.validate_password(body.new_password)
+    if err:
+        raise HTTPException(400, err)
+    S.db.set_password(u["id"], auth.hash_password(body.new_password))
+    log("systeme", f"{u['full_name']} a changé son mot de passe")
+    return {"ok": True}
+
+
+# ---------- Comptes (administrateur) ----------
+class UserIn(BaseModel):
+    username: str
+    full_name: str
+    role: str
+    password: str
+
+
+@app.get("/api/users")
+def list_users(_: dict = Depends(need("comptes"))):
+    return S.db.users()
+
+
+@app.post("/api/users")
+def add_user(body: UserIn, admin: dict = Depends(need("comptes"))):
+    username = body.username.strip().lower()
+    if not username or not username.replace(".", "").replace("-", "").replace("_", "").isalnum():
+        raise HTTPException(400, "Identifiant invalide (lettres, chiffres, point, tiret)")
+    if body.role not in ROLES:
+        raise HTTPException(400, "Rôle invalide")
+    err = auth.validate_password(body.password)
+    if err:
+        raise HTTPException(400, err)
+    if S.db.user_by_name(username):
+        raise HTTPException(409, "Cet identifiant existe déjà")
+    u = S.db.add_user(username, body.full_name.strip() or username, body.role, auth.hash_password(body.password))
+    log("systeme", f"Compte « {username} » ({body.role}) créé par {admin['full_name']}")
+    return u
+
+
+class ResetIn(BaseModel):
+    password: str
+
+
+@app.post("/api/users/{uid}/password")
+def reset_password(uid: int, body: ResetIn, admin: dict = Depends(need("comptes"))):
+    target = S.db.user(uid)
+    if not target:
+        raise HTTPException(404, "Compte inconnu")
+    err = auth.validate_password(body.password)
+    if err:
+        raise HTTPException(400, err)
+    S.db.set_password(uid, auth.hash_password(body.password))
+    log("systeme", f"Mot de passe de « {target['username']} » réinitialisé par {admin['full_name']}")
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}")
+def delete_user(uid: int, admin: dict = Depends(need("comptes"))):
+    if uid == admin["id"]:
+        raise HTTPException(400, "Vous ne pouvez pas supprimer votre propre compte")
+    target = S.db.user(uid)
+    if not target:
+        raise HTTPException(404, "Compte inconnu")
+    S.db.delete_user(uid)
+    log("systeme", f"Compte « {target['username']} » supprimé par {admin['full_name']}")
+    return {"ok": True}
 
 
 # ---------- Santé du système ----------
@@ -162,6 +341,7 @@ class CameraIn(BaseModel):
     source: str
     sensor: str = "visible"
     tiles: int = 1
+    unknown: bool = True
 
 
 @app.get("/api/cameras")
@@ -170,25 +350,57 @@ def list_cameras():
 
 
 @app.post("/api/cameras")
-def add_camera(c: CameraIn):
+def add_camera(c: CameraIn, u: dict = Depends(need("camera_gerer"))):
+    source = c.source.strip()
+    if source == PUSH_PREFIX:
+        source = f"{PUSH_PREFIX}-{uuid4().hex[:8]}"  # chaque téléphone a sa propre source
     # Deux capteurs sur la même source se disputent la caméra (images noires ou brouillées).
-    used = next((x for x in S.db.cameras() if x["source"] == c.source.strip()), None)
+    used = next((x for x in S.db.cameras() if x["source"] == source), None)
     if used:
         raise HTTPException(409, f"Cette source est déjà utilisée par « {used['name']} ». Retirez ce capteur d'abord.")
-    cam = S.db.add_camera(c.name, c.zone, c.source.strip(), c.sensor, max(1, min(c.tiles, 4)))
+    cam = S.db.add_camera(c.name.strip(), c.zone.strip(), source, c.sensor, max(1, min(c.tiles, 4)), c.unknown)
     start_worker(cam)
-    log("systeme", f"Caméra ajoutée : {cam['name']} ({cam['zone']})", cam["id"])
+    log("systeme", f"Caméra ajoutée par {u['full_name']} : {cam['name']} ({cam['zone']})", cam["id"])
     return cam
 
 
 @app.delete("/api/cameras/{cid}")
-def delete_camera(cid: int):
+def delete_camera(cid: int, u: dict = Depends(need("camera_gerer"))):
     w = S.workers.pop(cid, None)
     if w:
         w.stop()
     S.db.delete_camera(cid)
-    log("systeme", f"Caméra {cid} retirée", cid)
+    log("systeme", f"Caméra {cid} retirée par {u['full_name']}", cid)
     return {"ok": True}
+
+
+@app.post("/api/cameras/{cid}/recaler")
+def recalibrate(cid: int, u: dict = Depends(need("camera_recaler"))):
+    w = S.workers.get(cid)
+    if not w:
+        raise HTTPException(404, "Caméra inconnue")
+    w.recalibrate()
+    log("systeme", f"{w.cam['name']} : référence « piste propre » recalée par {u['full_name']}", cid)
+    return {"ok": True}
+
+
+@app.post("/api/cameras/{cid}/frame")
+async def push_frame(cid: int, request: Request, _: dict = Depends(need("camera_envoyer"))):
+    """Image envoyée par un téléphone (page Caméra), au format JPEG."""
+    w = S.workers.get(cid)
+    if not w or not w.is_push:
+        raise HTTPException(404, "Caméra téléphone inconnue")
+    data = await request.body()
+    if not data or len(data) > MAX_FRAME_BYTES:
+        raise HTTPException(413, "Image vide ou trop lourde")
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise HTTPException(400, "Image illisible")
+    w.push_frame(img)
+    i = w.info()
+    return {"ok": True, "objets_en_observation": i["objets_en_observation"],
+            "inconnus_en_observation": i["inconnus_en_observation"], "comparaison": i["comparaison"],
+            "alertes_ouvertes": len(S.db.open_alerts_for_camera(cid))}
 
 
 @app.get("/api/cameras/{cid}/stream.mjpg")
@@ -202,16 +414,25 @@ async def stream(cid: int):
             jpg = w.render()
             if jpg:
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.15)
 
     return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+@app.get("/api/cameras/{cid}/snapshot.jpg")
+def camera_snapshot(cid: int):
+    w = S.workers.get(cid)
+    jpg = w.render() if w else None
+    if not jpg:
+        raise HTTPException(404, "Pas d'image")
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 # ---------- Alertes ----------
 class Decision(BaseModel):
     status: str
-    decided_by: str | None = None
     note: str | None = None
+    label_agent: str | None = None
 
 
 @app.get("/api/alerts")
@@ -220,21 +441,23 @@ def list_alerts(status: str | None = None, limit: int = 200):
 
 
 @app.patch("/api/alerts/{aid}")
-def decide(aid: str, d: Decision):
+def decide(aid: str, d: Decision, u: dict = Depends(need("decider"))):
     if d.status not in STATUSES:
         raise HTTPException(400, f"Statut invalide : {d.status}")
-    a = S.db.decide(aid, d.status, d.decided_by, d.note)
+    label = (d.label_agent or "").strip()[:60] or None
+    a = S.db.decide(aid, d.status, u["full_name"], d.note, label)
     if not a:
         raise HTTPException(404, "Alerte inconnue")
     S.bus.publish("alert", a)
     labels = {"confirme": "débris confirmé", "faux_positif": "faux positif", "traite": "débris retiré", "a_verifier": "remise à vérifier"}
-    log("decision", f"{aid} : {labels[d.status]}" + (f" par {d.decided_by}" if d.decided_by else ""), a["camera_id"], aid)
+    nom = f" — nommé « {label} »" if label else ""
+    log("decision", f"{aid} : {labels[d.status]}{nom} par {u['full_name']}", a["camera_id"], aid)
     return a
 
 
 @app.get("/api/alerts/{aid}/image")
 def alert_image(aid: str):
-    p = SNAPSHOTS / f"{aid}.jpg"
+    p = SNAPSHOTS / f"{Path(aid).name}.jpg"
     if not p.exists():
         raise HTTPException(404)
     return FileResponse(p)
@@ -244,7 +467,8 @@ def alert_image(aid: str):
 def export_csv():
     buf = io.StringIO()
     rows = S.db.alerts(limit=10000)
-    fields = ["id", "created_at", "camera_name", "zone", "label", "conf", "x1", "y1", "x2", "y2", "status", "decided_by", "decided_at", "note"]
+    fields = ["id", "created_at", "camera_name", "zone", "kind", "level", "label", "label_agent", "conf",
+              "x1", "y1", "x2", "y2", "status", "decided_by", "decided_at", "note"]
     w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore", delimiter=";")
     w.writeheader()
     w.writerows(rows)
@@ -252,9 +476,51 @@ def export_csv():
                     headers={"Content-Disposition": "attachment; filename=pistevision_alertes.csv"})
 
 
+@app.get("/api/apprentissage")
+def learning_summary():
+    rows = S.db.learning_rows()
+    pos = [r for r in rows if r["status"] != "faux_positif"]
+    return {"images": len(rows), "positives": len(pos), "negatives": len(rows) - len(pos),
+            "noms": sorted({(r["label_agent"] or r["label"]) for r in pos})}
+
+
+@app.get("/api/apprentissage.zip")
+def learning_export(_: dict = Depends(need("decider"))):
+    """File « à apprendre » au format YOLO : images brutes + étiquettes. Les faux positifs servent d'exemples négatifs."""
+    rows = S.db.learning_rows()
+    names: list[str] = list(S.detector.names.values()) if S.detector else []
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for r in rows:
+            p = RAW / Path(r["raw"]).name
+            if not p.exists():
+                continue
+            z.write(p, f"images/{r['id']}.jpg")
+            label = ""
+            if r["status"] != "faux_positif":
+                name = r["label_agent"] or r["label"]
+                if name not in names:
+                    names.append(name)
+                k = names.index(name)
+                W, H = r["frame_w"], r["frame_h"]
+                cx, cy = (r["x1"] + r["x2"]) / 2 / W, (r["y1"] + r["y2"]) / 2 / H
+                bw, bh = (r["x2"] - r["x1"]) / W, (r["y2"] - r["y1"]) / H
+                label = f"{k} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}\n"
+            z.writestr(f"labels/{r['id']}.txt", label)
+        z.writestr("classes.txt", "\n".join(names) + "\n")
+        z.writestr("LISEZMOI.txt", "File « à apprendre » de PisteVision, format YOLO.\n"
+                   "images/ : images brutes des alertes décidées par un agent.\n"
+                   "labels/ : une ligne « classe cx cy largeur hauteur » (coordonnées relatives) ; fichier vide = faux positif.\n"
+                   "classes.txt : les 31 classes du modèle, puis les nouveaux noms donnés par les agents.\n"
+                   "À vérifier avant le réentraînement : un cadre d'objet inconnu peut être approximatif.\n")
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f"attachment; filename=pistevision_a_apprendre_{datetime.now():%Y%m%d}.zip"})
+
+
 @app.get("/api/stats")
 def stats():
-    return S.db.stats()
+    hours = sum(w.online_s for w in S.workers.values()) / 3600
+    return S.db.stats(S.started_iso, hours)
 
 
 @app.get("/api/events")
@@ -283,7 +549,7 @@ async def sse():
 
 # ---------- Analyse ponctuelle (image de drone, photo d'agent) ----------
 @app.post("/api/detect")
-async def detect(file: UploadFile = File(...), tiles: int = 1):
+async def detect(file: UploadFile = File(...), tiles: int = 1, _: dict = Depends(need("analyser"))):
     if S.detector is None:
         raise HTTPException(503, "Modèle non chargé")
     data = np.frombuffer(await file.read(), np.uint8)
