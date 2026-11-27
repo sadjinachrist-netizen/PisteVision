@@ -1,6 +1,6 @@
 """PisteVision — serveur de la station au sol.
 
-Lance :  uvicorn app.main:app --host 0.0.0.0 --port 8000
+Lance :  uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 2
 Puis ouvre http://localhost:8000
 """
 from __future__ import annotations
@@ -171,6 +171,10 @@ def list_cameras():
 
 @app.post("/api/cameras")
 def add_camera(c: CameraIn):
+    # Deux capteurs sur la même source se disputent la caméra (images noires ou brouillées).
+    used = next((x for x in S.db.cameras() if x["source"] == c.source.strip()), None)
+    if used:
+        raise HTTPException(409, f"Cette source est déjà utilisée par « {used['name']} ». Retirez ce capteur d'abord.")
     cam = S.db.add_camera(c.name, c.zone, c.source.strip(), c.sensor, max(1, min(c.tiles, 4)))
     start_worker(cam)
     log("systeme", f"Caméra ajoutée : {cam['name']} ({cam['zone']})", cam["id"])
@@ -194,7 +198,7 @@ async def stream(cid: int):
         raise HTTPException(404, "Caméra inconnue")
 
     async def gen():
-        while True:
+        while S.workers.get(cid) is w:  # le flux s'arrête quand le capteur est retiré
             jpg = w.render()
             if jpg:
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"

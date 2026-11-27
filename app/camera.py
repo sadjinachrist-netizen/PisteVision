@@ -10,6 +10,7 @@ Si la caméra se coupe, le lecteur se reconnecte tout seul et l'état passe
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from datetime import datetime
@@ -23,8 +24,14 @@ from .tracker import TemporalConfirmer, Track
 
 
 def open_source(source: str) -> cv2.VideoCapture:
-    src: int | str = int(source) if source.isdigit() else source
-    cap = cv2.VideoCapture(src)
+    if source.isdigit():
+        # Sous Windows, le pilote par défaut (MSMF) décode mal les caméras virtuelles comme iVCam
+        # (image grise ou en bandes) : on passe par DirectShow, puis on retombe sur le pilote par défaut.
+        cap = cv2.VideoCapture(int(source), cv2.CAP_DSHOW) if sys.platform == "win32" else cv2.VideoCapture(int(source))
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(int(source))
+    else:
+        cap = cv2.VideoCapture(source)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return cap
 

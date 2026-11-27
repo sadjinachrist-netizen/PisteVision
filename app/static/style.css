@@ -65,6 +65,8 @@ select,input{font:inherit;font-size:13px;padding:8px 9px;border:1px solid #cbd4d
 .table{width:100%;border-collapse:collapse;font-size:12px}
 .table th{text-align:left;color:var(--muted);font-weight:bold;padding:11px 12px;border-bottom:1px solid var(--line);font-size:11px;background:#fafbfc}
 .table td{padding:10px 12px;border-bottom:1px solid #edf0f2;vertical-align:middle}
+.table td.src{overflow-wrap:anywhere;min-width:160px}
+.table .smallbtn{white-space:nowrap}
 .table img{width:72px;height:54px;object-fit:cover;border-radius:4px;cursor:zoom-in;background:#202a33}
 .toast{display:none;background:var(--amberbg);border:1px solid #e6cb91;border-radius:5px;padding:11px 13px;color:#765014;font-size:13px;margin-bottom:15px;font-weight:bold}
 .hidden{display:none!important}

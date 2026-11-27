@@ -56,7 +56,7 @@ Le modèle entraîné doit se trouver dans `models/pistevision_yolov8n.onnx` (pr
 ## Lancer la station
 
 ```bash
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 2
 ```
 
 Ouvrir http://localhost:8000, puis **Capteurs → Ajouter un capteur** :
@@ -77,7 +77,7 @@ jupyter notebook notebooks/PisteVision_YOLOv8_FOD.ipynb
 
 Données : [FOD-A](https://github.com/FOD-UNOmaha/FOD-data) (Munyer et al., 2021), version Pascal VOC v2.1, à télécharger depuis le dépôt officiel. Les images ne sont pas redistribuées ici.
 
-**Découpage** : FOD-A est extrait de vidéos, et le découpage officiel est aléatoire image par image. Environ 76 % des images de test y ont une image voisine quasi identique dans l'entraînement. `prepare_fod.py` reconstitue les 117 séquences vidéo et découpe chaque séquence en blocs contigus (70 / 15 / 15), avec des images tampon supprimées entre les blocs.
+**Découpage** : FOD-A est extrait de vidéos, et le découpage officiel est aléatoire image par image. Environ 94 % des images de test y ont une image voisine quasi identique dans l'entraînement (mesuré dans le notebook, section 3). `prepare_fod.py` reconstitue les 117 séquences vidéo et découpe chaque séquence en blocs contigus (70 / 15 / 15), avec des images tampon supprimées entre les blocs.
 
 ## Fait / à venir
 

@@ -119,15 +119,34 @@ function renderCameras() {
     }
   }
 
-  $("#cams-body").innerHTML = cams.length
-    ? cams.map((c) => {
-        const [st, cls] = CAM_STATUS[c.status] || [c.status, ""];
-        return `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.zone)}</td><td>${esc(c.sensor)}${c.tiles > 1 ? ` · tuiles ${c.tiles}×${c.tiles}` : ""}</td>
-          <td class="muted">${esc(c.source_type || "")}<br>${esc(c.source)}</td><td><span class="badge ${cls}">${st}</span></td>
-          <td class="muted">${c.fps_analyse ?? 0} img/s<br>${c.latence_ms ?? 0} ms</td>
-          <td><button class="smallbtn danger" data-delcam="${c.id}">Retirer</button></td></tr>`;
-      }).join("")
-    : `<tr><td colspan="7" class="empty">Aucun capteur.</td></tr>`;
+  // Mise à jour des lignes sur place : recréer les boutons toutes les 2 s faisait rater les clics sur « Retirer ».
+  const body = $("#cams-body");
+  if (!cams.length) {
+    body.innerHTML = `<tr><td colspan="7" class="empty">Aucun capteur.</td></tr>`;
+    return;
+  }
+  body.querySelectorAll("tr:not([data-id])").forEach((tr) => tr.remove());
+  const camIds = cams.map((c) => String(c.id));
+  body.querySelectorAll("tr[data-id]").forEach((tr) => { if (!camIds.includes(tr.dataset.id)) tr.remove(); });
+  for (const c of cams) {
+    let tr = body.querySelector(`tr[data-id="${c.id}"]`);
+    if (!tr) {
+      tr = document.createElement("tr");
+      tr.dataset.id = c.id;
+      tr.innerHTML = `<td></td><td></td><td></td><td class="muted src"></td><td></td><td class="muted"></td>
+        <td><button class="smallbtn danger" data-delcam="${c.id}"></button></td>`;
+      body.appendChild(tr);
+    }
+    const [st, cls] = CAM_STATUS[c.status] || [c.status, ""];
+    const td = tr.children;
+    td[0].innerHTML = `<b>${esc(c.name)}</b>`;
+    td[1].textContent = c.zone;
+    td[2].textContent = c.sensor + (c.tiles > 1 ? ` · tuiles ${c.tiles}×${c.tiles}` : "");
+    td[3].innerHTML = `${esc(c.source_type || "")}<br>${esc(c.source)}`;
+    td[4].innerHTML = `<span class="badge ${cls}">${st}</span>`;
+    td[5].innerHTML = `${c.fps_analyse ?? 0} img/s<br>${c.latence_ms ?? 0} ms`;
+    td[6].firstElementChild.textContent = state.delArmed === String(c.id) ? "Confirmer ?" : "Retirer";
+  }
 }
 
 function eventRow(e) {
@@ -187,8 +206,18 @@ document.addEventListener("click", async (e) => {
     $("#modal-cap").textContent = "Flux en direct";
     $("#modal").classList.remove("hidden");
   } else if (t.dataset.delcam) {
-    if (!confirm("Retirer ce capteur ?")) return;
-    await api(`/api/cameras/${t.dataset.delcam}`, { method: "DELETE" });
+    // Confirmation en deux clics dans la page : confirm() est bloqué par certains navigateurs intégrés.
+    if (state.delArmed !== t.dataset.delcam) {
+      state.delArmed = t.dataset.delcam;
+      t.textContent = "Confirmer ?";
+      setTimeout(() => { if (state.delArmed === t.dataset.delcam) { state.delArmed = null; renderCameras(); } }, 8000);
+      return;
+    }
+    state.delArmed = null;
+    try {
+      await api(`/api/cameras/${t.dataset.delcam}`, { method: "DELETE" });
+      toast("Capteur retiré");
+    } catch (err) { toast(err.message); }
     refreshCameras();
   } else if (t.dataset.goto) {
     e.preventDefault();
