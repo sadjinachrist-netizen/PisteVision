@@ -35,13 +35,40 @@ Les caméras de piste sont analysées en continu par un modèle YOLOv8 fine-tun�
 
 | Méthode | Route | Rôle |
 |---|---|---|
-| GET | `/api/health` | État de la station, modèle, capteurs en ligne |
-| GET / POST / DELETE | `/api/cameras` | Lister, connecter, retirer un capteur |
-| GET | `/api/cameras/{id}/stream.mjpg` | Flux annoté en direct |
-| GET | `/api/alerts`, `/api/alerts.csv` | Registre des alertes, export |
-| PATCH | `/api/alerts/{id}` | Décision de l'agent : `confirme`, `faux_positif`, `traite`, `a_verifier` |
-| GET | `/api/stream` | Événements temps réel (Server-Sent Events) |
-| POST | `/api/detect` | Analyse ponctuelle d'une image (photo de drone ou d'agent) |
+Toutes les routes sauf `/api/login` et `/api/health` exigent une session (cookie `pv_session`).
+
+| Méthode | Route | Rôle | Droit |
+|---|---|---|---|
+| POST | `/api/login`, `/api/logout` ; GET `/api/me` | Connexion, déconnexion, compte courant | — |
+| GET / POST / DELETE | `/api/users` | Comptes (pas d'inscription libre) | administrateur |
+| GET | `/api/health` | État de la station, modèle, capteurs en ligne | public |
+| GET / POST / DELETE | `/api/cameras` | Lister, connecter, retirer un capteur | ajout / retrait : administrateur |
+| POST | `/api/cameras/{id}/frame` | Image JPEG envoyée par un téléphone (page Caméra) | agent |
+| POST | `/api/cameras/{id}/recaler` | Reprendre la référence « piste propre » | agent |
+| GET | `/api/cameras/{id}/stream.mjpg` | Flux annoté en direct | connecté |
+| GET | `/api/alerts`, `/api/alerts.csv` | Registre des alertes, export | connecté |
+| PATCH | `/api/alerts/{id}` | Décision signée : `confirme`, `faux_positif`, `traite`, `a_verifier` (+ nom donné à un objet inconnu) | agent |
+| GET | `/api/apprentissage.zip` | File « à apprendre » au format YOLO (images brutes + étiquettes) | agent |
+| GET | `/api/stats` | Alertes par niveau, fausses alertes par heure de surveillance | connecté |
+| GET | `/api/stream` | Événements temps réel (Server-Sent Events) | connecté |
+| POST | `/api/detect` | Analyse ponctuelle d'une image (photo de drone ou d'agent) | agent |
+
+### Comptes et rôles
+
+Pas d'inscription libre : l'administrateur crée les comptes. **Administrateur** (caméras, comptes), **agent** (traite les
+alertes, nomme les objets inconnus, page Caméra), **observateur** (consultation seule, pour un jury ou un partenaire).
+Mots de passe hachés (scrypt), session par cookie HttpOnly, essais de connexion limités, décisions signées et journalisées.
+Au premier lancement, le compte `admin` est créé : son mot de passe vient de `PV_ADMIN_PASSWORD`, sinon il est tiré au
+hasard, affiché dans la console et écrit dans `runtime/admin_password.txt`.
+
+### Objets inconnus et niveaux d'alerte
+
+YOLO ne voit que ses 31 classes. Chaque caméra fixe garde aussi une image de référence de la piste propre
+(`app/unknown.py`) : une zone nouvelle et immobile au moins 3 s est signalée comme **objet inconnu**, même hors des
+classes apprises. Lumière normalisée, référence mise à jour lentement hors des objets, recalage automatique si la caméra
+bouge, recalage manuel par l'agent. Deux niveaux : **urgent** (débris connu, confiance ≥ 0,6, alarme sonore) et
+**à surveiller** (confiance plus basse ou objet inconnu). L'agent peut nommer un objet inconnu ; les décisions alimentent
+la file « à apprendre » pour le prochain réentraînement.
 
 ## Installation
 
@@ -62,10 +89,25 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shu
 Ouvrir http://localhost:8000, puis **Capteurs → Ajouter un capteur** :
 
 - **Téléphone Android** : installer *IP Webcam*, appuyer sur « Démarrer le serveur », puis saisir l'adresse affichée suivie de `/video` (exemple : `http://192.168.1.20:8080/video`). Le téléphone et le PC doivent être sur le même Wi-Fi.
+- **Téléphone par internet** : type « Téléphone » ; sur le téléphone, ouvrir `/camera.html`, se connecter (compte agent) et toucher Démarrer. Exige https (ou localhost) : c'est le mode à utiliser avec la station en ligne.
 - **Webcam du PC** : source `0`.
 - **Fichier de test** : chemin d'une vidéo, lue en boucle comme un flux continu (`python tools/make_test_video.py` en fabrique une à partir du jeu de test).
 
-Réglages par variables d'environnement : `PV_MODEL`, `PV_CONF` (seuil, 0,35), `PV_FPS` (analyses par seconde et par caméra, 4), `PV_CONFIRM_S` (durée d'immobilité avant alerte, 2 s).
+Réglages par variables d'environnement : `PV_MODEL`, `PV_CONF` (seuil, 0,35), `PV_URGENT_CONF` (seuil « urgent », 0,6), `PV_FPS` (analyses par seconde et par caméra, 4), `PV_CONFIRM_S` (durée d'immobilité avant alerte, 2 s), `PV_UNKNOWN_CONFIRM_S` (3 s pour un objet inconnu), `PV_ADMIN_PASSWORD`, `PV_RUNTIME`, `PV_DEMO=1` (caméra de démonstration).
+
+Tests sans caméra : `python tools/test_serveur.py` (comptes, rôles, objet inconnu, décisions, export) et
+`python tools/simuler_telephone.py --camera <id> --password <...>` (faux téléphone pour répéter la démo).
+
+## Mise en ligne (Hugging Face Spaces)
+
+1. `python tools/preparer_hf_space.py` assemble `dist/hf-space/` (application, modèle ONNX, vidéo de démo, `Dockerfile`, fiche du Space).
+2. Sur huggingface.co : **New Space**, SDK **Docker**, matériel **CPU basic** (gratuit).
+3. **Settings → Variables and secrets** : ajouter le secret `PV_ADMIN_PASSWORD`.
+4. **Files → Add file → Upload files** : glisser le *contenu* de `dist/hf-space/`, puis **Commit**. Le Space se construit seul.
+5. Ouvrir l'adresse directe `https://<compte>-<space>.hf.space` (et `/camera.html` sur un téléphone).
+
+L'instance en ligne est remise à zéro à chaque redémarrage (base dans `/tmp`) : c'est une démonstration. Pour un
+aéroport, la même application tourne en local, sans internet, et aucune image ne quitte le réseau.
 
 ## Reproduire l'entraînement
 
@@ -86,6 +128,7 @@ Données : [FOD-A](https://github.com/FOD-UNOmaha/FOD-data) (Munyer et al., 2021
 | Modèle YOLOv8n fine-tuné et évalué (global, par classe, nuit, pluie, petits objets) | Comparaison avec RT-DETR |
 | Analyse en temps réel de plusieurs caméras, confirmation temporelle | Caméra thermique pour la nuit |
 | Alertes, validation humaine, journal, export CSV | Position réelle sur la piste (caméra calibrée) |
+| Comptes et rôles, objets inconnus, deux niveaux d'alerte, page Caméra pour téléphone | Réentraînement avec les images de la file « à apprendre » et les données locales |
 | Surveillance de l'état des capteurs, reconnexion automatique | Tests sur une vraie piste, avec autorisation |
 | Fonctionnement 100 % local, sans internet | Notifications vers un canal validé par l'exploitant |
 

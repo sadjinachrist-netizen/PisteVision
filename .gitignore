@@ -28,3 +28,6 @@ runtime/
 
 # Configuration locale de l'éditeur
 .claude/
+
+# Dossier assemblé pour Hugging Face Spaces (tools/preparer_hf_space.py)
+dist/
