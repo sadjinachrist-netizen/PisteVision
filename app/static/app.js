@@ -497,26 +497,44 @@ async function startApp() {
   refreshCameras(); refreshStats(); refreshHealth();
   state.timers.push(setInterval(refreshCameras, 2000), setInterval(refreshHealth, 10000), setInterval(refreshStats, 15000));
 
+  state.sseOk = false;
   const es = new EventSource("/api/stream");
   state.es = es;
-  es.addEventListener("hello", () => { $("#conn").textContent = "Connecté au serveur"; $("#conn").className = "conn on"; });
-  es.onerror = () => { $("#conn").textContent = "Serveur injoignable — reconnexion…"; $("#conn").className = "conn off"; };
-  es.addEventListener("alert", (m) => {
-    const a = JSON.parse(m.data);
-    const isNew = !state.alerts.has(a.id);
-    a._new = isNew;
-    state.alerts.set(a.id, a);
-    renderAlerts();
-    refreshStats();
-    if (isNew) {
-      const what = a.kind === "inconnu" ? "objet inconnu" : a.label;
-      toast(`${a.level === "urgent" ? "ALERTE URGENTE" : "À surveiller"} ${a.id} : ${what} — ${a.zone}`);
-      beep(a.level === "urgent");
-    }
-    a._new = false;
-  });
+  es.addEventListener("hello", () => { state.sseOk = true; $("#conn").textContent = "Connecté au serveur (temps réel)"; $("#conn").className = "conn on"; });
+  es.onerror = () => { state.sseOk = false; };
+  es.addEventListener("alert", (m) => onAlert(JSON.parse(m.data)));
   es.addEventListener("camera", () => refreshCameras());
   es.addEventListener("event", (m) => { state.events.unshift(JSON.parse(m.data)); state.events = state.events.slice(0, 200); renderEvents(); });
+  // Mode de secours : certains tunnels et proxys bloquent le flux temps réel (SSE). On interroge alors le serveur.
+  state.timers.push(setInterval(() => { if (!state.sseOk) poll(); }, 3000));
+}
+
+function onAlert(a) {
+  const old = state.alerts.get(a.id);
+  const isNew = !old;
+  if (old && old.status === a.status && old.last_seen_at === a.last_seen_at && old.label_agent === a.label_agent) return;
+  a._new = isNew;
+  state.alerts.set(a.id, a);
+  renderAlerts();
+  refreshStats();
+  if (isNew) {
+    const what = a.kind === "inconnu" ? "objet inconnu" : a.label;
+    toast(`${a.level === "urgent" ? "ALERTE URGENTE" : "À surveiller"} ${a.id} : ${what} — ${a.zone}`);
+    beep(a.level === "urgent");
+  }
+  a._new = false;
+}
+
+async function poll() {
+  try {
+    const [alerts, events] = await Promise.all([api("/api/alerts?limit=100"), api("/api/events?limit=60")]);
+    alerts.reverse().forEach(onAlert);
+    if (events.length && (!state.events.length || events[0].id !== state.events[0].id)) { state.events = events; renderEvents(); }
+    $("#conn").textContent = "Connecté au serveur (actualisation toutes les 3 s)";
+    $("#conn").className = "conn on";
+  } catch (err) {
+    if (!(err instanceof AuthError)) { $("#conn").textContent = "Serveur injoignable — nouvel essai…"; $("#conn").className = "conn off"; }
+  }
 }
 
 setInterval(() => ($("#clock").textContent = new Date().toLocaleTimeString("fr-FR")), 1000);

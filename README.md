@@ -98,7 +98,20 @@ Réglages par variables d'environnement : `PV_MODEL`, `PV_CONF` (seuil, 0,35), `
 Tests sans caméra : `python tools/test_serveur.py` (comptes, rôles, objet inconnu, décisions, export) et
 `python tools/simuler_telephone.py --camera <id> --password <...>` (faux téléphone pour répéter la démo).
 
-## Mise en ligne (Hugging Face Spaces)
+## Accès en ligne pour une démonstration (tunnel Cloudflare)
+
+La station tourne sur le PC ; un tunnel Cloudflare gratuit lui donne une adresse https publique temporaire
+(`https://xxxx.trycloudflare.com`), ce qui permet aussi d'utiliser la page Caméra d'un téléphone en 4G.
+
+1. Installer `cloudflared.exe` (par défaut dans `D:\Outils\cloudflared\`, sinon variable `PV_CLOUDFLARED`).
+2. Double-cliquer sur `lancer_en_ligne.bat` : la station démarre, le tunnel s'ouvre, l'adresse s'affiche et est copiée.
+3. Appuyer sur Entrée dans la fenêtre pour tout arrêter.
+
+L'adresse change à chaque lancement et n'existe que tant que le PC est allumé. Le tunnel ne transmet pas le flux temps
+réel (SSE) : le tableau de bord bascule alors seul en actualisation toutes les 3 s. **Le tunnel est optionnel** : en
+exploitation, la station reste sur le réseau local de l'aéroport, sans internet.
+
+## Mise en ligne (Hugging Face Spaces, offre payante)
 
 1. `python tools/preparer_hf_space.py` assemble `dist/hf-space/` (application, modèle ONNX, vidéo de démo, `Dockerfile`, fiche du Space).
 2. Sur huggingface.co : **New Space**, SDK **Docker**, matériel **CPU basic** (gratuit).
