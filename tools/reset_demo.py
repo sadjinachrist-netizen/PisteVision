@@ -1,4 +1,4 @@
-"""Vide les alertes, le journal et les captures avant une démonstration (garde les capteurs).
+"""Vide les alertes, le journal et les captures avant une démonstration (garde les capteurs et les comptes).
 
 Usage : python tools/reset_demo.py   (serveur arrêté)
 """
@@ -13,6 +13,7 @@ if db.exists():
     con.execute("DELETE FROM events")
     con.commit()
     con.close()
-for f in (RUNTIME / "snapshots").glob("*.jpg"):
-    f.unlink()
-print("Alertes, journal et captures effacés.")
+for folder in ("snapshots", "raw"):  # captures annotées et images brutes de la file « à apprendre »
+    for f in (RUNTIME / folder).glob("*.jpg"):
+        f.unlink()
+print("Alertes, journal et captures effacés. Capteurs et comptes conservés.")
