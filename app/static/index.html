@@ -127,8 +127,9 @@
           </div></div>
         <div class="panel"><div class="tablewrap"><table class="table"><thead><tr><th>Image</th><th>ID</th><th>Heure</th><th>Capteur / zone</th><th>Objet</th><th>Niveau</th><th>Statut</th><th>Décision</th><th></th></tr></thead><tbody id="alerts-body"></tbody></table></div></div>
         <div class="panel">
-          <div class="ph"><div><h3>File « à apprendre »</h3><p>Les alertes décidées par un agent deviennent des exemples pour le prochain réentraînement du modèle (les faux positifs servent d'exemples négatifs).</p></div>
-            <a class="btn" href="/api/apprentissage.zip" data-right="decider">Télécharger (format YOLO)</a></div>
+          <div class="ph"><div><h3>File « à apprendre »</h3><p>Les alertes décidées par un agent deviennent des exemples pour le prochain réentraînement : jusqu'à 10 images par alerte, une par seconde tant que l'objet reste visible. Les faux positifs servent d'exemples négatifs.</p></div>
+            <div class="btns"><button class="btn" data-nomadd="1" data-right="noms">Ajouter un nom</button>
+            <a class="btn" href="/api/apprentissage.zip" data-right="decider">Télécharger (format YOLO)</a></div></div>
           <div class="pb" id="learn"></div>
         </div>
       </section>
@@ -236,7 +237,6 @@
   <div class="err" id="ask-err"></div>
   <div class="actions"><button class="btn primary" type="submit" id="ask-ok">Valider</button><button class="btn ghost" type="button" id="ask-cancel">Annuler</button></div>
 </form></div>
-<datalist id="class-names"></datalist>
 
 <script src="app.js?v=3"></script>
 </body>

@@ -97,16 +97,59 @@ with TestClient(app) as c:
     check(a["level"] == "surveiller", "objet inconnu classé « à surveiller »")
     check(400 <= (a["x1"] + a["x2"]) / 2 <= 440 and 280 <= (a["y1"] + a["y2"]) / 2 <= 320, "cadre placé sur la bague")
 
-    # Décision de l'agent, signée automatiquement, avec un nom
-    r = ag.patch(f"/api/alerts/{a['id']}", json={"status": "confirme", "label_agent": "Bague"})
-    check(r.status_code == 200 and r.json()["decided_by"] == "Agent1" and r.json()["label_agent"] == "Bague",
-          "décision signée par l'agent connecté, objet nommé « Bague »")
-    check(obs.patch(f"/api/alerts/{a['id']}", json={"status": "traite"}).status_code == 403, "observateur : décision refusée")
+    check("suggestion" in a, f"suggestion du modèle enregistrée ({a['suggestion']} {a['suggestion_conf']})")
 
+    # Catalogue : familles + noms, dont les classes du modèle en français
+    cat = ag.get("/api/noms").json()
+    boulon = next((n for n in cat["noms"] if n["nom"] == "Boulon"), None)
+    check(len(cat["familles"]) == 10 and boulon and boulon["classe"] == "Bolt", "catalogue : 10 familles, « Boulon » lié à Bolt")
+
+    # Décision de l'agent : famille + nom du catalogue (orthographe corrigée par le catalogue)
+    r = ag.patch(f"/api/alerts/{a['id']}", json={"status": "confirme", "label_agent": "bague", "famille": "metal"})
+    check(r.status_code == 200 and r.json()["decided_by"] == "Agent1" and r.json()["label_agent"] == "Bague"
+          and r.json()["famille_agent"] == "metal", "décision signée par l'agent, objet nommé « Bague » (Pièce métallique)")
+    check(obs.patch(f"/api/alerts/{a['id']}", json={"status": "traite"}).status_code == 403, "observateur : décision refusée")
+    check(ag.patch(f"/api/alerts/{a['id']}", json={"status": "confirme", "famille": "xyz"}).status_code == 400,
+          "famille inconnue refusée")
+
+    # Rafale : l'objet reste visible, d'autres images sont gardées pour l'apprentissage
+    for _ in range(12):
+        ag.post(f"/api/cameras/{cid}/frame", content=frame(True))
+        time.sleep(0.25)
     learn = ag.get("/api/apprentissage").json()
-    check(learn["positives"] == 1 and "Bague" in learn["noms"], "file « à apprendre » : 1 image, nom « Bague »")
+    bague = next((e for e in learn["par_nom"] if e["nom"] == "Bague"), None)
+    check(bague and bague["images"] >= 3 and bague["alertes"] == 1,
+          f"rafale : {bague and bague['images']} images pour 1 alerte")
+    check(bague["export"] == "Corps étranger" and bague["objectif"] == learn["seuil"],
+          f"« Bague » ({bague['images']}/{learn['seuil']} images) exportée en « Corps étranger » en attendant")
+
+    # Nom tapé librement : en attente, l'agent ne peut pas le valider, l'administrateur le fusionne
+    r = ag.patch(f"/api/alerts/{a['id']}", json={"status": "confirme", "label_agent": "Anneau doré", "famille": "metal"})
+    pending = [n for n in ag.get("/api/noms").json()["noms"] if n["statut"] == "en_attente"]
+    check(r.json()["label_agent"] == "Anneau doré" and [n["nom"] for n in pending] == ["Anneau doré"],
+          "nom libre « Anneau doré » enregistré en attente")
+    check(ag.post(f"/api/noms/{pending[0]['id']}/fusionner", json={"vers": boulon["id"]}).status_code == 403,
+          "agent : validation des noms refusée")
+    bague_id = next(n["id"] for n in cat["noms"] if n["nom"] == "Bague")
+    r = c.post(f"/api/noms/{pending[0]['id']}/fusionner", json={"vers": bague_id})
+    check(r.status_code == 200 and c.get(f"/api/alerts").json()[0]["label_agent"] == "Bague"
+          and not [n for n in c.get("/api/noms").json()["noms"] if n["statut"] == "en_attente"],
+          "administrateur : « Anneau doré » fusionné dans « Bague »")
+    check(c.post("/api/noms", json={"famille": "metal", "nom": "Bague"}).status_code == 409, "doublon de nom refusé")
+    check(c.post("/api/noms", json={"famille": "outil", "nom": "Coupe-ongles"}).status_code == 200, "nom ajouté au catalogue")
+
+    # Export : « Corps étranger » tant qu'il manque des images, classe à part au-delà du seuil
+    import zipfile  # noqa: E402
     z = ag.get("/api/apprentissage.zip")
-    check(z.status_code == 200 and z.content[:2] == b"PK", "export ZIP au format YOLO")
+    zf = zipfile.ZipFile(__import__("io").BytesIO(z.content))
+    classes = zf.read("classes.txt").decode("utf-8").split()
+    labels = [n for n in zf.namelist() if n.startswith("labels/")]
+    check(z.status_code == 200 and classes[-2:] == ["Corps", "étranger"] and len(labels) == bague["images"] + 0
+          and "noms.csv" in zf.namelist(), f"export YOLO : {len(labels)} images, dernière classe « Corps étranger »")
+    zf1 = zipfile.ZipFile(__import__("io").BytesIO(ag.get("/api/apprentissage.zip?seuil=1").content))
+    check("Bague" in zf1.read("classes.txt").decode("utf-8").splitlines(), "export avec seuil 1 : « Bague » devient une classe")
+    tmpzip = Path(tmp) / "export.zip"
+    tmpzip.write_bytes(z.content)
 
     s = ag.get("/api/stats").json()
     check(s["heures_camera"] > 0, f"temps de surveillance compté ({s['heures_camera']} h)")

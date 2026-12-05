@@ -55,7 +55,7 @@ class CameraWorker:
     def __init__(self, cam: dict, detector: YoloOnnxDetector | None, settings: dict,
                  on_confirmed: Callable[["CameraWorker", Track, np.ndarray, str], None],
                  on_status: Callable[["CameraWorker", str], None],
-                 on_still_seen: Callable[["CameraWorker", Track], None]):
+                 on_still_seen: Callable[["CameraWorker", Track, np.ndarray], None]):
         self.cam = cam
         self.detector = detector
         self.proc_fps = settings["proc_fps"]
@@ -179,8 +179,8 @@ class CameraWorker:
                 for t in u_confirmed:
                     self.on_confirmed(self, t, frame, "inconnu")
                 for t in list(tracks) + list(u_tracks):
-                    if t.alert_id and t.last_seen == ts and self.processed % 20 == 0:
-                        self.on_still_seen(self, t)
+                    if t.alert_id and t.last_seen == ts:  # le rappel limite lui-même sa fréquence
+                        self.on_still_seen(self, t, frame)
                 self.processed += 1
                 n_window += 1
             if time.time() - t_window >= 2:

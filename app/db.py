@@ -55,6 +55,24 @@ CREATE TABLE IF NOT EXISTS users (
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS noms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    famille TEXT NOT NULL,
+    nom TEXT NOT NULL UNIQUE,
+    classe TEXT NOT NULL,
+    statut TEXT NOT NULL DEFAULT 'officiel',
+    created_by TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alert_images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id TEXT NOT NULL,
+    file TEXT NOT NULL,
+    x1 REAL, y1 REAL, x2 REAL, y2 REAL,
+    frame_w INTEGER, frame_h INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alert_images ON alert_images (alert_id);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL,
@@ -67,7 +85,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 MIGRATIONS = {
     "cameras": {"unknown": "INTEGER NOT NULL DEFAULT 1"},
     "alerts": {"kind": "TEXT NOT NULL DEFAULT 'connu'", "level": "TEXT NOT NULL DEFAULT 'urgent'",
-               "label_agent": "TEXT", "raw": "TEXT"},
+               "label_agent": "TEXT", "raw": "TEXT", "famille_agent": "TEXT",
+               "suggestion": "TEXT", "suggestion_conf": "REAL"},
 }
 
 STATUSES = {"a_verifier", "confirme", "faux_positif", "traite"}
@@ -146,10 +165,11 @@ class Database:
     def touch_alert(self, aid: str) -> None:
         self._q("UPDATE alerts SET last_seen_at = ? WHERE id = ?", (now_iso(), aid))
 
-    def decide(self, aid: str, status: str, by: str | None, note: str | None, label_agent: str | None = None) -> dict | None:
-        if label_agent:
-            self._q("UPDATE alerts SET status = ?, decided_by = ?, decided_at = ?, note = ?, label_agent = ? WHERE id = ?",
-                    (status, by, now_iso(), note, label_agent, aid))
+    def decide(self, aid: str, status: str, by: str | None, note: str | None, label_agent: str | None = None,
+               famille: str | None = None) -> dict | None:
+        if label_agent or famille:
+            self._q("UPDATE alerts SET status = ?, decided_by = ?, decided_at = ?, note = ?, label_agent = ?, "
+                    "famille_agent = ? WHERE id = ?", (status, by, now_iso(), note, label_agent, famille, aid))
         else:
             self._q("UPDATE alerts SET status = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?",
                     (status, by, now_iso(), note, aid))
@@ -159,6 +179,71 @@ class Database:
         """Alertes décidées par un agent et dont l'image brute est conservée (file « à apprendre »)."""
         return self._q("SELECT * FROM alerts WHERE raw IS NOT NULL AND status IN ('confirme', 'traite', 'faux_positif') "
                        "ORDER BY created_at")
+
+    # Images d'une alerte (la première au déclenchement, puis une rafale tant que l'objet reste visible)
+    def add_alert_image(self, aid: str, file: str, box: tuple, frame_w: int, frame_h: int) -> None:
+        self._q("INSERT INTO alert_images (alert_id, file, x1, y1, x2, y2, frame_w, frame_h, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (aid, file, *[round(float(v), 1) for v in box], frame_w, frame_h,
+                                                       now_iso()))
+
+    def alert_images(self, aid: str) -> list[dict]:
+        rows = self._q("SELECT * FROM alert_images WHERE alert_id = ? ORDER BY id", (aid,))
+        if rows:
+            return rows
+        a = self.alert(aid)  # alertes antérieures à la rafale : une seule image brute
+        if a and a["raw"]:
+            return [{"alert_id": aid, "file": a["raw"], "x1": a["x1"], "y1": a["y1"], "x2": a["x2"], "y2": a["y2"],
+                     "frame_w": a["frame_w"], "frame_h": a["frame_h"]}]
+        return []
+
+    def count_alert_images(self, aid: str) -> int:
+        return self._q("SELECT COUNT(*) AS n FROM alert_images WHERE alert_id = ?", (aid,))[0]["n"]
+
+    # Catalogue de noms
+    def seed_noms(self, familles: set[str], noms: list[tuple[str, str, str | None]]) -> None:
+        for famille, nom, classe in noms:
+            self._q("INSERT OR IGNORE INTO noms (famille, nom, classe, statut, created_at) VALUES (?, ?, ?, 'officiel', ?)",
+                    (famille, nom, classe or nom, now_iso()))
+
+    def noms(self) -> list[dict]:
+        return self._q("SELECT * FROM noms ORDER BY famille, statut DESC, nom")
+
+    def nom(self, nid: int) -> dict | None:
+        rows = self._q("SELECT * FROM noms WHERE id = ?", (nid,))
+        return rows[0] if rows else None
+
+    def nom_by_name(self, nom: str) -> dict | None:
+        rows = self._q("SELECT * FROM noms WHERE nom = ? COLLATE NOCASE", (nom,))
+        return rows[0] if rows else None
+
+    def add_nom(self, famille: str, nom: str, statut: str, by: str | None, classe: str | None = None) -> dict:
+        self._q("INSERT INTO noms (famille, nom, classe, statut, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (famille, nom, classe or nom, statut, by, now_iso()))
+        return self.nom_by_name(nom)
+
+    def update_nom(self, nid: int, famille: str, nom: str, statut: str) -> dict | None:
+        old = self.nom(nid)
+        if not old:
+            return None
+        classe = old["classe"] if old["classe"] != old["nom"] else nom  # un nouveau nom renommé garde sa classe = nom
+        self._q("UPDATE noms SET famille = ?, nom = ?, classe = ?, statut = ? WHERE id = ?", (famille, nom, classe, statut, nid))
+        self._q("UPDATE alerts SET label_agent = ?, famille_agent = ? WHERE label_agent = ?", (nom, famille, old["nom"]))
+        return self.nom(nid)
+
+    def merge_nom(self, nid: int, into: dict) -> None:
+        """Fusionne un nom (souvent « en attente ») dans un nom existant : les alertes sont renommées."""
+        old = self.nom(nid)
+        if not old:
+            return
+        self._q("UPDATE alerts SET label_agent = ?, famille_agent = ? WHERE label_agent = ?",
+                (into["nom"], into["famille"], old["nom"]))
+        self._q("DELETE FROM noms WHERE id = ?", (nid,))
+
+    def alerts_with_label(self, nom: str) -> int:
+        return self._q("SELECT COUNT(*) AS n FROM alerts WHERE label_agent = ?", (nom,))[0]["n"]
+
+    def delete_nom(self, nid: int) -> None:
+        self._q("DELETE FROM noms WHERE id = ?", (nid,))
 
     def stats(self, since_iso: str, camera_hours: float) -> dict:
         by_status = {r["status"]: r["n"] for r in self._q("SELECT status, COUNT(*) AS n FROM alerts GROUP BY status")}

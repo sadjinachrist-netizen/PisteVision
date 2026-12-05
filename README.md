@@ -74,6 +74,21 @@ bouge, recalage manuel par l'agent. Deux niveaux : **urgent** (débris connu, co
 **à surveiller** (confiance plus basse ou objet inconnu). L'agent peut nommer un objet inconnu ; les décisions alimentent
 la file « à apprendre » pour le prochain réentraînement.
 
+### Nommer les objets inconnus et préparer le réentraînement
+
+- **Famille puis nom** (`app/catalogue.py`) : l'agent choisit une famille parmi 10 (pièce métallique, outil, caoutchouc
+  ou pneu…), puis un nom précis facultatif. Les noms liés aux 31 classes du modèle sont en français (« Boulon » → `Bolt`).
+- **Idée du modèle** : pour un objet inconnu, YOLO est relancé avec un seuil très bas sur la zone ; sa meilleure idée
+  (« Rondelle 42 % ») est pré-sélectionnée, l'agent valide ou corrige.
+- **Nom libre « Autre (préciser) »** : enregistré **en attente** ; l'administrateur le valide (orthographe, famille) ou le
+  fusionne avec un nom existant. Pas de doublons dans les classes.
+- **Rafale d'images** : jusqu'à 10 images par alerte, une par seconde tant que l'objet reste visible.
+- **Compteur par nom** : la file « à apprendre » montre « Bague : 12/30 images ». Un nouveau nom devient une classe à
+  part à partir de 30 images (`PV_SEUIL_CLASSE`) ; avant, ses images sont exportées dans la classe commune
+  **« Corps étranger »**, qui apprend au modèle l'idée générale d'objet étranger.
+- **Multiplier les images** : `python tools/augmenter_copier_coller.py export.zip dataset` découpe chaque objet et le recolle
+  sur d'autres images de piste (taille, position, lumière), et sépare la validation par alerte (images réelles seulement).
+
 ## Installation
 
 ```bash
@@ -97,7 +112,7 @@ Ouvrir http://localhost:8000, puis **Capteurs → Ajouter un capteur** :
 - **Webcam du PC** : source `0`.
 - **Fichier de test** : chemin d'une vidéo, lue en boucle comme un flux continu (`python tools/make_test_video.py` en fabrique une à partir du jeu de test).
 
-Réglages par variables d'environnement : `PV_MODEL`, `PV_CONF` (seuil, 0,35), `PV_URGENT_CONF` (seuil « urgent », 0,6), `PV_FPS` (analyses par seconde et par caméra, 4), `PV_CONFIRM_S` (durée d'immobilité avant alerte, 2 s), `PV_UNKNOWN_CONFIRM_S` (3 s pour un objet inconnu), `PV_ADMIN_PASSWORD`, `PV_RUNTIME`, `PV_DEMO=1` (caméra de démonstration).
+Réglages par variables d'environnement : `PV_MODEL`, `PV_CONF` (seuil, 0,35), `PV_URGENT_CONF` (seuil « urgent », 0,6), `PV_FPS` (analyses par seconde et par caméra, 4), `PV_CONFIRM_S` (durée d'immobilité avant alerte, 2 s), `PV_UNKNOWN_CONFIRM_S` (3 s pour un objet inconnu), `PV_ADMIN_PASSWORD`, `PV_RUNTIME`, `PV_DEMO=1` (caméra de démonstration), `PV_AUTH=1` (connexion), `PV_IMAGES_PAR_ALERTE` (10), `PV_RAFALE_S` (1 s), `PV_SEUIL_CLASSE` (30).
 
 Tests sans caméra : `python tools/test_serveur.py` (comptes, rôles, objet inconnu, décisions, export) et
 `python tools/simuler_telephone.py --camera <id> --password <...>` (faux téléphone pour répéter la démo).

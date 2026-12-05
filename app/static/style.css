@@ -207,3 +207,12 @@ main { min-width: 0; }
   .content, .top { padding-left: 14px; padding-right: 14px; }
   .grid2, .layout.even { grid-template-columns: 1fr; }
 }
+
+/* File « à apprendre » : progression par nom et noms en attente */
+.meter { display: inline-block; width: 90px; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; vertical-align: middle; margin-right: 8px; }
+.meter i { display: block; height: 100%; background: var(--amber); }
+.meter.ok i { background: var(--green); }
+#learn p { margin: 0 0 10px; }
+#learn .tablewrap { margin-bottom: 12px; }
+.pending { border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
+.pendrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }

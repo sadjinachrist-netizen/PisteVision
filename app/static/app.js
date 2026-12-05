@@ -7,7 +7,6 @@ const STATUS = { a_verifier: ["À vérifier", "amber"], confirme: ["Débris conf
 const LEVEL = { urgent: ["Urgent", "red"], surveiller: ["À surveiller", "amber"] };
 const CAM_STATUS = { en_ligne: ["En ligne", "green"], hors_ligne: ["Hors ligne", "red"], connexion: ["Connexion…", "amber"], attente: ["En attente du téléphone", "amber"], arretee: ["Arrêtée", ""] };
 const ROLE = { admin: ["Administrateur", "orange"], agent: ["Agent", "blue"], observateur: ["Observateur", ""] };
-const EXTRA_NAMES = ["Bague", "Montre", "Canette", "Morceau de pneu", "Caillou", "Outil", "Bouteille", "Chiffon", "Coupe-ongles"];
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const hhmmss = (iso) => (iso ? iso.slice(11, 19) : "—");
@@ -51,15 +50,23 @@ $("#me-pass").onclick = async () => {
 };
 
 // ================= Fenêtre de saisie =================
-function ask({ title, text = "", fields, okLabel = "Valider", submit }) {
+function fieldHtml(f) {
+  const req = f.optional ? "" : "required";
+  const ctl = f.type === "select"
+    ? `<select name="${f.name}" ${req}>${f.options.map((o) => `<option value="${esc(o.v)}" ${String(o.v) === String(f.value ?? "") ? "selected" : ""}>${esc(o.l)}</option>`).join("")}</select>`
+    : `<input name="${f.name}" type="${f.type || "text"}" value="${esc(f.value || "")}" ${f.list ? `list="${f.list}"` : ""} ${req}>`;
+  return `<label ${f.hidden ? 'class="hidden"' : ""}>${esc(f.label)}${ctl}</label>`;
+}
+function ask({ title, text = "", fields, okLabel = "Valider", submit, onRender }) {
   return new Promise((resolve) => {
     $("#ask-title").textContent = title;
     $("#ask-text").textContent = text;
     $("#ask-err").textContent = "";
     $("#ask-ok").textContent = okLabel;
-    $("#ask-fields").innerHTML = fields.map((f) => `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || "text"}" value="${esc(f.value || "")}" ${f.list ? `list="${f.list}"` : ""} required></label>`).join("");
+    $("#ask-fields").innerHTML = fields.map(fieldHtml).join("");
+    if (onRender) onRender($("#ask-form"));
     $("#ask").classList.remove("hidden");
-    setTimeout(() => $("#ask-fields input")?.focus(), 30);
+    setTimeout(() => $("#ask-fields input, #ask-fields select")?.focus(), 30);
     const close = (v) => { $("#ask").classList.add("hidden"); $("#ask-form").onsubmit = null; $("#ask-cancel").onclick = null; resolve(v); };
     $("#ask-cancel").onclick = () => close(null);
     $("#ask-form").onsubmit = async (e) => {
@@ -93,7 +100,7 @@ function alertActions(a) {
     : `<button class="smallbtn primary" data-act="confirme" data-id="${a.id}">Confirmer le débris</button>`;
   return confirm + `<button class="smallbtn" data-act="faux_positif" data-id="${a.id}">Faux positif</button>`;
 }
-const alertName = (a) => a.label_agent ? `${a.label_agent}` : a.label;
+const alertName = (a) => a.label_agent || (a.famille_agent ? `${famName(a.famille_agent)} (famille)` : a.label);
 const sortAlerts = (list) => list.sort((a, b) => (a.status === "a_verifier" && a.level === "urgent" ? 0 : 1) - (b.status === "a_verifier" && b.level === "urgent" ? 0 : 1) || b.created_at.localeCompare(a.created_at));
 
 function renderAlerts() {
@@ -121,6 +128,7 @@ function renderAlerts() {
           <div class="alerttop"><span>${esc(a.id)} · ${esc(alertName(a))}</span>${a.status === "a_verifier" ? badge(LEVEL[a.level]) : badge(STATUS[a.status])}</div>
           <div class="details"><b>${esc(a.zone)}</b> · ${esc(a.camera_name)} · ${hhmmss(a.created_at)}<br>
             ${a.kind === "inconnu" ? "Objet absent des 31 classes : repéré par comparaison avec la piste propre" : `Confiance du modèle : <b>${pct(a.conf)}</b>`}
+            ${a.kind === "inconnu" && a.status === "a_verifier" && a.suggestion ? `<br>Idée du modèle : <b>${esc(suggestionText(a))}</b>` : ""}
             ${a.decided_by ? `<br>Décision : ${esc(a.decided_by)} à ${hhmmss(a.decided_at)}` : ""}</div>
           <div class="btns">${alertActions(a)}</div>
         </div>
@@ -151,9 +159,9 @@ $("#alert-tabs").addEventListener("click", (e) => {
 });
 ["#f-status", "#f-level", "#f-kind"].forEach((s) => ($(s).onchange = renderAlerts));
 
-async function decide(id, status, label_agent = null) {
+async function decide(id, status, label_agent = null, famille = null) {
   try {
-    const a = await api(`/api/alerts/${id}`, { method: "PATCH", body: JSON.stringify({ status, label_agent }) });
+    const a = await api(`/api/alerts/${id}`, { method: "PATCH", body: JSON.stringify({ status, label_agent, famille }) });
     state.alerts.set(a.id, a);
     renderAlerts();
     refreshStats();
@@ -331,10 +339,106 @@ function renderSystem() {
 async function refreshLearn() {
   try {
     const l = await api("/api/apprentissage");
-    $("#learn").innerHTML = l.images
-      ? `<b>${l.images}</b> image(s) prête(s) : ${l.positives} débris, ${l.negatives} faux positif(s).<br><span class="tiny">Noms : ${esc(l.noms.join(", ") || "—")}</span>`
-      : `<div class="empty">Aucune alerte décidée pour l'instant. Chaque décision d'agent ajoute un exemple ici.</div>`;
+    const dest = (e) => e.objectif === 0 ? `renforce la classe <b>${esc(e.export)}</b>`
+      : e.export === state.cat.corps_etranger ? `<b>${esc(e.export)}</b> en attendant`
+      : `classe à part <b>${esc(e.export)}</b>`;
+    const meter = (e) => e.objectif
+      ? `<div class="meter ${e.images >= e.objectif ? "ok" : ""}"><i style="width:${Math.min(100, e.images / e.objectif * 100)}%"></i></div><span class="tiny">${e.images}/${e.objectif}</span>`
+      : `<span class="tiny">${e.images}</span>`;
+    const statut = (e) => e.statut === "en_attente" ? badge(["Nom en attente", "amber"]) : e.statut === "famille" ? badge(["Famille seule", ""]) : "";
+    const pending = l.en_attente.length ? `<div class="pending"><b>Noms en attente de validation</b>
+      ${l.en_attente.map((n) => `<div class="pendrow"><span><b>${esc(n.nom)}</b> · ${esc(n.famille_nom)}<span class="tiny"> · proposé par ${esc(n.created_by || "—")}</span></span>
+        ${can("noms") ? `<span class="btns"><button class="smallbtn primary" data-nomok="${n.id}">Valider…</button><button class="smallbtn" data-nommerge="${n.id}">Fusionner…</button><button class="smallbtn danger" data-nomdel="${n.id}">Supprimer</button></span>` : ""}</div>`).join("")}</div>` : "";
+    $("#learn").innerHTML = (l.images
+      ? `<p><b>${l.images}</b> image(s) issues de ${l.alertes} alerte(s) : ${l.positives} d'objets, ${l.negatives} de fausses alertes (exemples négatifs).
+         <span class="tiny">Un nouveau nom devient une classe à part à partir de ${l.seuil} images ; avant, ses images entrent dans « ${esc(state.cat.corps_etranger || "Corps étranger")} ».</span></p>
+         ${l.par_nom.length ? `<div class="tablewrap"><table class="table"><thead><tr><th>Nom</th><th>Famille</th><th>Images</th><th>À l'entraînement</th></tr></thead><tbody>
+         ${l.par_nom.map((e) => `<tr><td><b>${esc(e.nom)}</b> ${statut(e)}<br><span class="tiny">${e.alertes} alerte(s)</span></td><td>${esc(e.famille || "—")}</td><td>${meter(e)}</td><td class="tiny">${dest(e)}</td></tr>`).join("")}
+         </tbody></table></div>` : ""}`
+      : `<div class="empty">Aucune alerte décidée pour l'instant. Chaque décision d'agent ajoute des exemples ici.</div>`) + pending;
   } catch {}
+}
+
+// ================= Catalogue de noms =================
+async function refreshCatalogue() { try { state.cat = await api("/api/noms"); } catch {} }
+const famName = (id) => (state.cat?.familles || []).find((f) => f.id === id)?.nom || id || "";
+const famOpts = () => state.cat.familles.map((f) => ({ v: f.id, l: f.nom }));
+const nomOfClass = (classe) => (state.cat?.noms || []).find((n) => n.classe === classe && n.statut === "officiel");
+function suggestionText(a) {
+  if (!a.suggestion) return "";
+  const n = nomOfClass(a.suggestion);
+  return `${n ? n.nom : a.suggestion} (${pct(a.suggestion_conf)})`;
+}
+async function reloadAlerts() {
+  (await api("/api/alerts")).forEach((a) => state.alerts.set(a.id, a));
+  renderAlerts();
+}
+async function nameDialog(a) {
+  await refreshCatalogue();
+  const n0 = a.label_agent ? state.cat.noms.find((n) => n.nom === a.label_agent) : (a.suggestion ? nomOfClass(a.suggestion) : null);
+  const fam0 = a.famille_agent || n0?.famille || "";
+  const nameOpts = (fam) => [{ v: "", l: fam ? "— Nom précis (facultatif) —" : "— Choisissez d'abord la famille —" },
+    ...state.cat.noms.filter((n) => n.famille === fam).map((n) => ({ v: n.nom, l: n.statut === "officiel" ? n.nom : `${n.nom} (en attente)` })),
+    { v: "__autre__", l: "Autre (préciser)…" }];
+  const sugg = suggestionText(a);
+  const v = await ask({
+    title: `Confirmer ${a.id} et nommer l'objet`, okLabel: "Confirmer le débris",
+    text: (sugg ? `Idée du modèle : ${sugg}. ` : "") + "Choisissez au moins la famille. Le nom précis sert au prochain réentraînement ; un nom tapé librement sera validé par l'administrateur.",
+    fields: [
+      { name: "famille", label: "Famille", type: "select", value: fam0, options: [{ v: "", l: "— Choisir la famille —" }, ...famOpts()] },
+      { name: "nom", label: "Nom précis", type: "select", optional: true, value: n0?.nom || "", options: nameOpts(fam0) },
+      { name: "autre", label: "Nouveau nom", optional: true, hidden: true },
+    ],
+    onRender: (form) => {
+      const { famille, nom, autre } = form.elements;
+      const sync = () => {
+        const on = nom.value === "__autre__";
+        autre.closest("label").classList.toggle("hidden", !on);
+        autre.required = on;
+        if (on) autre.focus();
+      };
+      famille.onchange = () => { nom.innerHTML = nameOpts(famille.value).map((o) => `<option value="${esc(o.v)}">${esc(o.l)}</option>`).join(""); sync(); };
+      nom.onchange = sync;
+    },
+  });
+  if (!v) return;
+  const label = v.nom === "__autre__" ? v.autre.trim() : v.nom;
+  await decide(a.id, "confirme", label || null, v.famille);
+  if (v.nom === "__autre__") toast(`« ${label} » enregistré, en attente de validation par l'administrateur`);
+  await refreshCatalogue();
+  refreshLearn();
+}
+async function catalogueAction(d) {
+  const n = state.cat.noms.find((x) => String(x.id) === (d.nomok || d.nommerge || d.nomdel));
+  try {
+    if (d.nomadd) {
+      const v = await ask({ title: "Ajouter un nom au catalogue", okLabel: "Ajouter",
+        text: "Il sera proposé aux agents dans la famille choisie.",
+        fields: [{ name: "famille", label: "Famille", type: "select", options: famOpts() }, { name: "nom", label: "Nom" }],
+        submit: (v) => api("/api/noms", { method: "POST", body: JSON.stringify(v) }) });
+      if (v) toast(`« ${v.nom} » ajouté`);
+    } else if (d.nomok) {
+      const v = await ask({ title: "Valider un nouveau nom", okLabel: "Valider",
+        text: "Corrigez l'orthographe ou la famille si besoin. Le nom rejoindra la liste proposée aux agents.",
+        fields: [{ name: "nom", label: "Nom", value: n.nom }, { name: "famille", label: "Famille", type: "select", value: n.famille, options: famOpts() }],
+        submit: (v) => api(`/api/noms/${n.id}`, { method: "PATCH", body: JSON.stringify({ ...v, statut: "officiel" }) }) });
+      if (v) toast(`« ${v.nom} » validé`);
+    } else if (d.nommerge) {
+      const targets = state.cat.noms.filter((x) => x.statut === "officiel")
+        .sort((x, y) => (x.famille === n.famille ? 0 : 1) - (y.famille === n.famille ? 0 : 1) || x.nom.localeCompare(y.nom));
+      const v = await ask({ title: `Fusionner « ${n.nom} »`, okLabel: "Fusionner",
+        text: "Les alertes qui portent ce nom prendront le nom choisi. Utile pour une faute de frappe ou un doublon.",
+        fields: [{ name: "vers", label: "Dans le nom", type: "select", options: targets.map((x) => ({ v: x.id, l: `${x.nom} · ${famName(x.famille)}` })) }],
+        submit: (v) => api(`/api/noms/${n.id}/fusionner`, { method: "POST", body: JSON.stringify({ vers: Number(v.vers) }) }) });
+      if (v) toast(`« ${n.nom} » fusionné`);
+    } else if (d.nomdel) {
+      await api(`/api/noms/${n.id}`, { method: "DELETE" });
+      toast(`« ${n.nom} » supprimé`);
+    }
+  } catch (err) { if (!(err instanceof AuthError)) toast(err.message); }
+  await refreshCatalogue();
+  await reloadAlerts();
+  refreshLearn();
 }
 
 // ================= Comptes =================
@@ -361,16 +465,15 @@ $("#user-form").addEventListener("submit", async (e) => {
 
 // ================= Clics =================
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-act],[data-name],[data-zoom],[data-live],[data-delcam],[data-recal],[data-goto],[data-resetpw],[data-deluser]");
+  const t = e.target.closest("[data-act],[data-name],[data-zoom],[data-live],[data-delcam],[data-recal],[data-goto],[data-resetpw],[data-deluser],[data-nomok],[data-nommerge],[data-nomdel],[data-nomadd]");
   if (!t) return;
   const d = t.dataset;
   if (d.act) decide(d.id, d.act);
   else if (d.name) {
     const a = state.alerts.get(d.name);
-    const v = await ask({ title: `Confirmer ${d.name} et nommer l'objet`, okLabel: "Confirmer le débris",
-      text: "Ce nom sera utilisé pour le prochain réentraînement du modèle. Choisissez une classe existante ou tapez un nouveau nom.",
-      fields: [{ name: "label", label: "Nom de l'objet", list: "class-names", value: a?.label_agent || "" }] });
-    if (v) decide(d.name, "confirme", v.label);
+    if (a) nameDialog(a);
+  } else if (d.nomok || d.nommerge || d.nomdel || d.nomadd) {
+    catalogueAction(d);
   } else if (d.zoom) {
     const a = state.alerts.get(d.zoom);
     $("#modal-img").src = t.src;
@@ -493,8 +596,7 @@ async function startApp() {
   alerts.forEach((a) => state.alerts.set(a.id, a));
   state.events = events;
   state.health = health;
-  const names = Object.values(health.modele?.names || {});
-  $("#class-names").innerHTML = [...EXTRA_NAMES, ...names].map((n) => `<option value="${esc(n)}">`).join("");
+  await refreshCatalogue();
   renderAlerts(); renderEvents();
   refreshCameras(); refreshStats(); refreshHealth();
   state.timers.push(setInterval(refreshCameras, 2000), setInterval(refreshHealth, 10000), setInterval(refreshStats, 15000));

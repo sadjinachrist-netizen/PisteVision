@@ -61,7 +61,7 @@ class YoloOnnxDetector:
         self.iou = iou
         self.last_latency_ms = 0.0
 
-    def _infer(self, img: np.ndarray) -> list[Detection]:
+    def _infer(self, img: np.ndarray, conf_min: float | None = None) -> list[Detection]:
         lb, r, (dx, dy) = letterbox(img, self.imgsz)
         blob = cv2.cvtColor(lb, cv2.COLOR_BGR2RGB).transpose(2, 0, 1)[None].astype(np.float32) / 255.0
         out = self.session.run(None, {self.input_name: blob})[0][0]  # (4 + nc, N)
@@ -69,7 +69,7 @@ class YoloOnnxDetector:
         scores = out[:, 4:]
         cls = scores.argmax(1)
         conf = scores[np.arange(len(cls)), cls]
-        keep = conf >= self.conf
+        keep = conf >= (self.conf if conf_min is None else conf_min)
         if not keep.any():
             return []
         out, cls, conf = out[keep], cls[keep], conf[keep]
@@ -108,6 +108,28 @@ class YoloOnnxDetector:
         dets = self._nms(dets)
         self.last_latency_ms = (time.perf_counter() - t0) * 1000
         return dets
+
+    def best_guess(self, img: np.ndarray, box: tuple[float, float, float, float],
+                   conf_min: float = 0.08) -> tuple[str, float] | None:
+        """Meilleure idée du modèle sur une zone, même sous le seuil d'alerte (suggestion pour l'agent).
+
+        On analyse un recadrage autour de l'objet (agrandi, au moins 160 px) avec un seuil très bas,
+        et on garde la détection la plus sûre dont le centre tombe dans le cadre de l'objet.
+        """
+        H, W = img.shape[:2]
+        x1, y1, x2, y2 = box
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        half = max(80.0, (x2 - x1), (y2 - y1))
+        X1, Y1 = int(max(0, cx - half)), int(max(0, cy - half))
+        X2, Y2 = int(min(W, cx + half)), int(min(H, cy + half))
+        if X2 - X1 < 8 or Y2 - Y1 < 8:
+            return None
+        best = None
+        for d in self._infer(img[Y1:Y2, X1:X2], conf_min=conf_min):
+            dcx, dcy = (d.x1 + d.x2) / 2 + X1, (d.y1 + d.y2) / 2 + Y1
+            if x1 - 4 <= dcx <= x2 + 4 and y1 - 4 <= dcy <= y2 + 4 and (best is None or d.conf > best.conf):
+                best = d
+        return (best.label, round(best.conf, 3)) if best else None
 
     def _nms(self, dets: list[Detection]) -> list[Detection]:
         if len(dets) < 2:

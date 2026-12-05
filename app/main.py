@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth
+from .catalogue import FAMILLE_IDS, FAMILLES, FOREIGN_CLASS, NOMS
 from .camera import PUSH_PREFIX, CameraWorker
 from .db import ROLES, STATUSES, Database, now_iso
 from .detector import YoloOnnxDetector, draw
@@ -35,6 +36,9 @@ from .unknown import UNKNOWN_LABEL
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = Path(os.getenv("PV_RUNTIME", ROOT / "runtime"))
 SNAPSHOTS = RUNTIME / "snapshots"
+BURST_MAX = int(os.getenv("PV_IMAGES_PAR_ALERTE", 10))     # images gardées par alerte pour l'apprentissage
+BURST_EVERY_S = float(os.getenv("PV_RAFALE_S", 1.0))       # une image par seconde tant que l'objet est là
+SEUIL_CLASSE = int(os.getenv("PV_SEUIL_CLASSE", 30))       # images nécessaires pour qu'un nouveau nom devienne une classe
 RAW = RUNTIME / "raw"
 MODEL_PATH = Path(os.getenv("PV_MODEL", ROOT / "models" / "pistevision_yolov8n.onnx"))
 DEMO_VIDEO = Path(os.getenv("PV_DEMO_VIDEO", ROOT / "runtime" / "test_piste.mp4"))
@@ -111,13 +115,18 @@ def on_confirmed(w: CameraWorker, t: Track, frame: np.ndarray, kind: str) -> Non
     ts = now_iso()
     conf = round(t.best_conf, 3)
     level = alert_level(kind, conf)
+    # Objet inconnu : la meilleure idée du modèle, même sous le seuil d'alerte, est proposée à l'agent.
+    guess = S.detector.best_guess(frame, t.box) if kind == "inconnu" and S.detector else None
     alert = S.db.add_alert({
         "id": aid, "camera_id": w.id, "camera_name": w.cam["name"], "zone": w.cam["zone"],
         "label": t.label if kind == "connu" else UNKNOWN_LABEL, "conf": conf,
         "x1": round(t.box[0], 1), "y1": round(t.box[1], 1), "x2": round(t.box[2], 1), "y2": round(t.box[3], 1),
         "frame_w": W, "frame_h": H, "snapshot": f"{aid}.jpg", "raw": f"{aid}.jpg",
         "created_at": ts, "last_seen_at": ts, "kind": kind, "level": level,
+        "suggestion": guess[0] if guess else None, "suggestion_conf": guess[1] if guess else None,
     })
+    S.db.add_alert_image(aid, f"{aid}.jpg", t.box, W, H)
+    _last_shot[aid] = time.time()
     S.bus.publish("alert", alert)
     what = f"{t.label} ({t.best_conf:.0%})" if kind == "connu" else "objet inconnu (absent des 31 classes)"
     niveau = "URGENT" if level == "urgent" else "à surveiller"
@@ -133,9 +142,29 @@ def on_status(w: CameraWorker, status: str) -> None:
         log("systeme", f"{w.cam['name']} en ligne", w.id)
 
 
-def on_still_seen(w: CameraWorker, t: Track) -> None:
-    if t.alert_id:
-        S.db.touch_alert(t.alert_id)
+_last_touch: dict[str, float] = {}
+_last_shot: dict[str, float] = {}
+
+
+def on_still_seen(w: CameraWorker, t: Track, frame: np.ndarray) -> None:
+    """Objet d'une alerte toujours visible : on met l'alerte à jour et on garde une rafale d'images pour l'apprentissage."""
+    aid, now = t.alert_id, time.time()
+    if now - _last_touch.get(aid, 0) >= 5:
+        _last_touch[aid] = now
+        S.db.touch_alert(aid)
+    if now - _last_shot.get(aid, 0) < BURST_EVERY_S:
+        return
+    _last_shot[aid] = now
+    a = S.db.alert(aid)
+    if not a or a["status"] not in ("a_verifier", "confirme"):
+        return
+    n = S.db.count_alert_images(aid)
+    if n >= BURST_MAX:
+        return
+    name = f"{aid}_{n + 1:02d}.jpg"
+    RAW.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(RAW / name), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    S.db.add_alert_image(aid, name, t.box, frame.shape[1], frame.shape[0])
 
 
 def start_worker(cam: dict) -> None:
@@ -148,6 +177,7 @@ def start_worker(cam: dict) -> None:
 async def lifespan(app: FastAPI):
     S.bus.loop = asyncio.get_running_loop()
     S.db = Database(RUNTIME / "pistevision.db")
+    S.db.seed_noms(FAMILLE_IDS, NOMS)
     msg = auth.bootstrap_admin(S.db, RUNTIME / "admin_password.txt")
     if msg:
         log("systeme", msg)
@@ -451,6 +481,7 @@ class Decision(BaseModel):
     status: str
     note: str | None = None
     label_agent: str | None = None
+    famille: str | None = None
 
 
 @app.get("/api/alerts")
@@ -462,13 +493,26 @@ def list_alerts(status: str | None = None, limit: int = 200):
 def decide(aid: str, d: Decision, u: dict = Depends(need("decider"))):
     if d.status not in STATUSES:
         raise HTTPException(400, f"Statut invalide : {d.status}")
-    label = (d.label_agent or "").strip()[:60] or None
-    a = S.db.decide(aid, d.status, u["full_name"], d.note, label)
+    label = " ".join((d.label_agent or "").split())[:60] or None
+    famille = (d.famille or "").strip() or None
+    if famille and famille not in FAMILLE_IDS:
+        raise HTTPException(400, f"Famille inconnue : {famille}")
+    nouveau = False
+    if label:
+        n = S.db.nom_by_name(label)
+        if n:
+            label, famille = n["nom"], n["famille"]  # orthographe et famille du catalogue
+        else:  # nom tapé librement : en attente de validation par l'administrateur
+            S.db.add_nom(famille or "autre", label, "en_attente", u["full_name"])
+            nouveau = True
+    a = S.db.decide(aid, d.status, u["full_name"], d.note, label, famille)
     if not a:
         raise HTTPException(404, "Alerte inconnue")
     S.bus.publish("alert", a)
     labels = {"confirme": "débris confirmé", "faux_positif": "faux positif", "traite": "débris retiré", "a_verifier": "remise à vérifier"}
-    nom = f" — nommé « {label} »" if label else ""
+    nom = f" — nommé « {label} »" if label else (f" — famille « {dict(FAMILLES)[famille]} »" if famille else "")
+    if nouveau:
+        nom += " (nouveau nom, en attente de validation)"
     log("decision", f"{aid} : {labels[d.status]}{nom} par {u['full_name']}", a["camera_id"], aid)
     return a
 
@@ -494,45 +538,204 @@ def export_csv():
                     headers={"Content-Disposition": "attachment; filename=pistevision_alertes.csv"})
 
 
+def model_classes() -> list[str]:
+    return list(S.detector.names.values()) if S.detector else []
+
+
+def learning_items(seuil: int) -> tuple[list[dict], dict]:
+    """Une entrée par image de la file « à apprendre », avec la classe sous laquelle elle sera exportée.
+
+    - débris connu confirmé sans nouveau nom : sa classe du modèle ;
+    - nom du catalogue lié à une classe du modèle (Boulon → Bolt) : cette classe ;
+    - nouveau nom validé : sa propre classe s'il a au moins `seuil` images, sinon « Corps étranger » ;
+    - nom en attente de validation, ou famille seule : « Corps étranger » ;
+    - faux positif : image sans étiquette (exemple négatif).
+    """
+    known = set(model_classes())
+    fam = dict(FAMILLES)
+    noms = {n["nom"]: n for n in S.db.noms()}
+    items = []
+    for a in S.db.learning_rows():
+        neg = a["status"] == "faux_positif"
+        n = noms.get(a["label_agent"]) if a["label_agent"] else None
+        if neg:
+            nom, statut, classe = "Faux positif", "negatif", None
+        elif n:
+            nom, statut, classe = n["nom"], n["statut"], n["classe"]
+        elif a["label_agent"]:  # nom supprimé du catalogue entre-temps
+            nom, statut, classe = a["label_agent"], "en_attente", None
+        elif a["kind"] == "connu":
+            nom, statut, classe = a["label"], "modele", a["label"]
+        else:
+            nom = fam.get(a["famille_agent"], "Objet inconnu non nommé")
+            statut, classe = "famille", None
+        for im in S.db.alert_images(a["id"]):
+            items.append({"alert": a, "image": im, "nom": nom, "statut": statut, "classe": classe,
+                          "famille": (n or {}).get("famille") or a["famille_agent"], "negatif": neg})
+    counts: dict[str, int] = {}
+    for it in items:
+        if it["classe"] and it["statut"] == "officiel":
+            counts[it["classe"]] = counts.get(it["classe"], 0) + 1
+    for it in items:
+        if it["negatif"]:
+            it["export"] = None
+        elif it["classe"] in known:
+            it["export"] = it["classe"]
+        elif it["classe"] and it["statut"] == "officiel" and counts.get(it["classe"], 0) >= seuil:
+            it["export"] = it["classe"]
+        else:
+            it["export"] = FOREIGN_CLASS
+    return items, counts
+
+
 @app.get("/api/apprentissage")
 def learning_summary():
-    rows = S.db.learning_rows()
-    pos = [r for r in rows if r["status"] != "faux_positif"]
-    return {"images": len(rows), "positives": len(pos), "negatives": len(rows) - len(pos),
-            "noms": sorted({(r["label_agent"] or r["label"]) for r in pos})}
+    items, counts = learning_items(SEUIL_CLASSE)
+    fam = dict(FAMILLES)
+    par_nom: dict[str, dict] = {}
+    for it in items:
+        if it["negatif"]:
+            continue
+        e = par_nom.setdefault(it["nom"], {"nom": it["nom"], "famille": fam.get(it["famille"] or "", ""),
+                                           "statut": it["statut"], "images": 0, "alertes": set(), "export": it["export"]})
+        e["images"] += 1
+        e["alertes"].add(it["alert"]["id"])
+    rows = []
+    for e in par_nom.values():
+        e["alertes"] = len(e["alertes"])
+        e["objectif"] = 0 if e["statut"] == "modele" or e["export"] in model_classes() else SEUIL_CLASSE
+        rows.append(e)
+    rows.sort(key=lambda e: (-e["images"], e["nom"]))
+    pending = [{**n, "famille_nom": fam.get(n["famille"], n["famille"])} for n in S.db.noms() if n["statut"] == "en_attente"]
+    pos = [it for it in items if not it["negatif"]]
+    return {"images": len(items), "positives": len(pos), "negatives": len(items) - len(pos),
+            "alertes": len({it["alert"]["id"] for it in items}), "seuil": SEUIL_CLASSE,
+            "par_nom": rows, "en_attente": pending, "noms": sorted(par_nom)}
 
 
 @app.get("/api/apprentissage.zip")
-def learning_export(_: dict = Depends(need("decider"))):
+def learning_export(seuil: int = SEUIL_CLASSE, _: dict = Depends(need("decider"))):
     """File « à apprendre » au format YOLO : images brutes + étiquettes. Les faux positifs servent d'exemples négatifs."""
-    rows = S.db.learning_rows()
-    names: list[str] = list(S.detector.names.values()) if S.detector else []
+    items, _counts = learning_items(max(1, seuil))
+    names = model_classes()
+    for it in items:
+        if it["export"] and it["export"] not in names and it["export"] != FOREIGN_CLASS:
+            names.append(it["export"])
+    if any(it["export"] == FOREIGN_CLASS for it in items):
+        names.append(FOREIGN_CLASS)
     buf = io.BytesIO()
+    recap: dict[tuple, int] = {}
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for r in rows:
-            p = RAW / Path(r["raw"]).name
+        for it in items:
+            im = it["image"]
+            p = RAW / Path(im["file"]).name
             if not p.exists():
                 continue
-            z.write(p, f"images/{r['id']}.jpg")
+            stem = Path(im["file"]).stem
+            z.write(p, f"images/{stem}.jpg")
             label = ""
-            if r["status"] != "faux_positif":
-                name = r["label_agent"] or r["label"]
-                if name not in names:
-                    names.append(name)
-                k = names.index(name)
-                W, H = r["frame_w"], r["frame_h"]
-                cx, cy = (r["x1"] + r["x2"]) / 2 / W, (r["y1"] + r["y2"]) / 2 / H
-                bw, bh = (r["x2"] - r["x1"]) / W, (r["y2"] - r["y1"]) / H
+            if it["export"]:
+                k = names.index(it["export"])
+                W, H = im["frame_w"], im["frame_h"]
+                cx, cy = (im["x1"] + im["x2"]) / 2 / W, (im["y1"] + im["y2"]) / 2 / H
+                bw, bh = (im["x2"] - im["x1"]) / W, (im["y2"] - im["y1"]) / H
                 label = f"{k} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}\n"
-            z.writestr(f"labels/{r['id']}.txt", label)
+            z.writestr(f"labels/{stem}.txt", label)
+            key = (it["nom"], it["famille"] or "", it["statut"], it["export"] or "(négatif)")
+            recap[key] = recap.get(key, 0) + 1
         z.writestr("classes.txt", "\n".join(names) + "\n")
+        out = io.StringIO()
+        wr = csv.writer(out, delimiter=";")
+        wr.writerow(["nom donné", "famille", "statut", "classe exportée", "images"])
+        for (nom, famille, statut, export), n in sorted(recap.items(), key=lambda kv: -kv[1]):
+            wr.writerow([nom, dict(FAMILLES).get(famille, famille), statut, export, n])
+        z.writestr("noms.csv", "\ufeff" + out.getvalue())
         z.writestr("LISEZMOI.txt", "File « à apprendre » de PisteVision, format YOLO.\n"
-                   "images/ : images brutes des alertes décidées par un agent.\n"
+                   "images/ : images brutes des alertes décidées par un agent (plusieurs images par alerte).\n"
                    "labels/ : une ligne « classe cx cy largeur hauteur » (coordonnées relatives) ; fichier vide = faux positif.\n"
-                   "classes.txt : les 31 classes du modèle, puis les nouveaux noms donnés par les agents.\n"
-                   "À vérifier avant le réentraînement : un cadre d'objet inconnu peut être approximatif.\n")
+                   "classes.txt : les classes du modèle, puis les nouveaux noms validés qui ont au moins "
+                   f"{max(1, seuil)} images, puis « {FOREIGN_CLASS} ».\n"
+                   f"« {FOREIGN_CLASS} » regroupe les objets confirmés qui n'ont pas encore assez d'images pour une classe à part,\n"
+                   "les noms en attente de validation et les objets nommés seulement par leur famille.\n"
+                   "noms.csv : d'où vient chaque classe (nom donné par l'agent, famille, statut, nombre d'images).\n"
+                   "À vérifier avant le réentraînement : un cadre d'objet inconnu peut être approximatif.\n"
+                   "Pour multiplier les images : python tools/augmenter_copier_coller.py <ce fichier .zip> <dossier de sortie>\n")
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f"attachment; filename=pistevision_a_apprendre_{datetime.now():%Y%m%d}.zip"})
+
+
+# ---------- Catalogue de noms ----------
+class NomIn(BaseModel):
+    famille: str
+    nom: str
+    statut: str = "officiel"
+
+
+def clean_nom(body: NomIn) -> tuple[str, str, str]:
+    nom = " ".join(body.nom.split())[:60]
+    if not nom:
+        raise HTTPException(400, "Nom vide")
+    if body.famille not in FAMILLE_IDS:
+        raise HTTPException(400, f"Famille inconnue : {body.famille}")
+    if body.statut not in ("officiel", "en_attente"):
+        raise HTTPException(400, "Statut invalide")
+    return body.famille, nom, body.statut
+
+
+@app.get("/api/noms")
+def list_noms():
+    return {"familles": [{"id": k, "nom": v} for k, v in FAMILLES], "noms": S.db.noms(),
+            "corps_etranger": FOREIGN_CLASS, "seuil": SEUIL_CLASSE}
+
+
+@app.post("/api/noms")
+def add_nom(body: NomIn, u: dict = Depends(need("noms"))):
+    famille, nom, _ = clean_nom(body)
+    if S.db.nom_by_name(nom):
+        raise HTTPException(409, f"« {nom} » existe déjà")
+    n = S.db.add_nom(famille, nom, "officiel", u["full_name"])
+    log("systeme", f"Nom ajouté au catalogue : « {nom} » ({dict(FAMILLES)[famille]}) par {u['full_name']}")
+    return n
+
+
+@app.patch("/api/noms/{nid}")
+def edit_nom(nid: int, body: NomIn, u: dict = Depends(need("noms"))):
+    famille, nom, statut = clean_nom(body)
+    other = S.db.nom_by_name(nom)
+    if other and other["id"] != nid:
+        raise HTTPException(409, f"« {nom} » existe déjà : utilisez « Fusionner »")
+    old = S.db.nom(nid)
+    n = S.db.update_nom(nid, famille, nom, statut)
+    if not n:
+        raise HTTPException(404, "Nom inconnu")
+    if old["statut"] == "en_attente" and statut == "officiel":
+        log("systeme", f"Nom validé : « {nom} » ({dict(FAMILLES)[famille]}) par {u['full_name']}")
+    return n
+
+
+class MergeIn(BaseModel):
+    vers: int
+
+
+@app.post("/api/noms/{nid}/fusionner")
+def merge_nom(nid: int, body: MergeIn, u: dict = Depends(need("noms"))):
+    src, dst = S.db.nom(nid), S.db.nom(body.vers)
+    if not src or not dst or src["id"] == dst["id"]:
+        raise HTTPException(400, "Fusion impossible")
+    S.db.merge_nom(nid, dst)
+    log("systeme", f"« {src['nom']} » fusionné dans « {dst['nom']} » par {u['full_name']}")
+    return dst
+
+
+@app.delete("/api/noms/{nid}")
+def delete_nom(nid: int, u: dict = Depends(need("noms"))):
+    n = S.db.nom(nid)
+    if not n:
+        raise HTTPException(404, "Nom inconnu")
+    if S.db.alerts_with_label(n["nom"]):
+        raise HTTPException(409, "Ce nom est déjà utilisé par des alertes : fusionnez-le plutôt dans un autre nom")
+    S.db.delete_nom(nid)
+    return {"ok": True}
 
 
 @app.get("/api/stats")

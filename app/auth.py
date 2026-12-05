@@ -31,6 +31,7 @@ CAN = {
     "analyser": {"admin", "agent"},
     "camera_gerer": {"admin"},
     "comptes": {"admin"},
+    "noms": {"admin"},  # catalogue de noms : valider, fusionner, ajouter
 }
 
 
