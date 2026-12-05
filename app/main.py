@@ -172,7 +172,18 @@ app = FastAPI(title="PisteVision", version="0.2.0", lifespan=lifespan)
 
 
 # ---------- Authentification ----------
+# Connexion désactivée par défaut jusqu'à la finale : chaque requête agit comme l'administrateur.
+# Pour la réactiver (accès public par tunnel, version finale) : PV_AUTH=1.
+AUTH = os.getenv("PV_AUTH", "0") == "1"
 PUBLIC_API = {"/api/login", "/api/health"}
+
+
+def open_user() -> dict:
+    """Utilisateur appliqué à toutes les requêtes quand la connexion est désactivée : le premier administrateur."""
+    for u in S.db.users():
+        if u["role"] == "admin" and u["active"]:
+            return u
+    return {"id": None, "username": "station", "full_name": "Station au sol", "role": "admin", "active": 1}
 
 
 def is_https(request: Request) -> bool:
@@ -182,7 +193,9 @@ def is_https(request: Request) -> bool:
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and path not in PUBLIC_API:
+    if path.startswith("/api/") and not AUTH:
+        request.state.user = open_user()
+    elif path.startswith("/api/") and path not in PUBLIC_API:
         token = request.cookies.get(auth.COOKIE)
         user = S.db.session_user(token) if token else None
         if not user:
@@ -243,7 +256,7 @@ def logout(request: Request):
 
 @app.get("/api/me")
 def me(u: dict = Depends(user_of)):
-    return auth.public_user(u)
+    return {**auth.public_user(u), "auth": AUTH}
 
 
 class PasswordIn(BaseModel):

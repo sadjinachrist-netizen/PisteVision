@@ -480,6 +480,8 @@ async function startApp() {
   $("#me-name").textContent = me.full_name;
   $("#me-role").outerHTML = `<span id="me-role">${badge(ROLE[me.role], me.role)}</span>`;
   $$("[data-right]").forEach((el) => el.classList.toggle("hidden", !can(el.dataset.right)));
+  // Connexion désactivée (sans PV_AUTH=1) : ni compte affiché, ni déconnexion, ni page Comptes.
+  $$(".who, [data-view='users']").forEach((el) => el.classList.toggle("hidden", !me.auth));
   $("#cam-url").textContent = `${location.origin}/camera.html`;
   $("#today").textContent = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   if (!$("#src-kind").dataset.ready) { $("#src-kind").onchange(); $("#src-kind").dataset.ready = "1"; }

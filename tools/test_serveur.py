@@ -20,6 +20,7 @@ import numpy as np
 tmp = tempfile.mkdtemp(prefix="pv_test_")
 os.environ["PV_RUNTIME"] = tmp
 os.environ["PV_ADMIN_PASSWORD"] = "admin-test-123"
+os.environ["PV_AUTH"] = "1"  # ce test vérifie aussi les comptes : connexion activée
 # YOLO rendu « aveugle » : la bague joue le rôle d'un objet absent des 31 classes (seule la brique 1 peut la voir).
 os.environ["PV_CONF"] = "0.99"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

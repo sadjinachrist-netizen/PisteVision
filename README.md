@@ -55,7 +55,11 @@ Toutes les routes sauf `/api/login` et `/api/health` exigent une session (cookie
 
 ### Comptes et rôles
 
-Pas d'inscription libre : l'administrateur crée les comptes. **Administrateur** (caméras, comptes), **agent** (traite les
+**Connexion désactivée par défaut jusqu'à la finale** : le tableau de bord et la page Caméra s'ouvrent directement, avec
+les droits de l'administrateur. Pour la réactiver (accès public par le tunnel, version finale), lancer le serveur avec
+`PV_AUTH=1` (PowerShell : `$env:PV_AUTH = "1"` avant la commande uvicorn).
+
+Quand elle est activée : pas d'inscription libre : l'administrateur crée les comptes. **Administrateur** (caméras, comptes), **agent** (traite les
 alertes, nomme les objets inconnus, page Caméra), **observateur** (consultation seule, pour un jury ou un partenaire).
 Mots de passe hachés (scrypt), session par cookie HttpOnly, essais de connexion limités, décisions signées et journalisées.
 Au premier lancement, le compte `admin` est créé : son mot de passe vient de `PV_ADMIN_PASSWORD`, sinon il est tiré au
