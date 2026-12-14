@@ -175,27 +175,27 @@ function renderRunway() {
   const cams = state.cameras;
   const open = [...state.alerts.values()].filter((a) => a.status === "a_verifier");
   const X0 = 60, X1 = 940, Y0 = 55, Y1 = 98;
-  let s = `<rect x="${X0}" y="${Y0}" width="${X1 - X0}" height="${Y1 - Y0}" rx="3" fill="#13273d" stroke="#5f7894" stroke-width="1.5"/>`;
-  for (let x = X0 + 70; x < X1 - 60; x += 46) s += `<rect x="${x}" y="${(Y0 + Y1) / 2 - 1.5}" width="24" height="3" fill="#c9d6e3" opacity=".8"/>`;
+  let s = `<rect x="${X0}" y="${Y0}" width="${X1 - X0}" height="${Y1 - Y0}" rx="3" fill="#4a5b6d" stroke="#3a4a5b" stroke-width="1.5"/>`;
+  for (let x = X0 + 70; x < X1 - 60; x += 46) s += `<rect x="${x}" y="${(Y0 + Y1) / 2 - 1.5}" width="24" height="3" fill="#ffffff" opacity=".9"/>`;
   for (let k = 0; k < 6; k++) {
-    s += `<rect x="${X0 + 10}" y="${Y0 + 5 + k * 6.3}" width="26" height="3" fill="#c9d6e3" opacity=".75"/>`;
-    s += `<rect x="${X1 - 36}" y="${Y0 + 5 + k * 6.3}" width="26" height="3" fill="#c9d6e3" opacity=".75"/>`;
+    s += `<rect x="${X0 + 10}" y="${Y0 + 5 + k * 6.3}" width="26" height="3" fill="#ffffff" opacity=".85"/>`;
+    s += `<rect x="${X1 - 36}" y="${Y0 + 5 + k * 6.3}" width="26" height="3" fill="#ffffff" opacity=".85"/>`;
   }
-  s += `<text x="${X0 + 44}" y="${(Y0 + Y1) / 2 + 5}" fill="#8ba3bc" font-size="14" font-weight="700">04</text><text x="${X1 - 64}" y="${(Y0 + Y1) / 2 + 5}" fill="#8ba3bc" font-size="14" font-weight="700">22</text>`;
-  if (!cams.length) s += `<text x="500" y="135" text-anchor="middle" fill="#8ba3bc" font-size="13">Aucune caméra : ajoutez un capteur pour la voir apparaître sur le plan.</text>`;
+  s += `<text x="${X0 + 44}" y="${(Y0 + Y1) / 2 + 5}" fill="#ffffff" font-size="14" font-weight="700">04</text><text x="${X1 - 64}" y="${(Y0 + Y1) / 2 + 5}" fill="#ffffff" font-size="14" font-weight="700">22</text>`;
+  if (!cams.length) s += `<text x="500" y="135" text-anchor="middle" fill="#5b7189" font-size="13">Aucune caméra : ajoutez un capteur pour la voir apparaître sur le plan.</text>`;
   cams.forEach((c, i) => {
     const x = cams.length === 1 ? 500 : 150 + (i * 700) / (cams.length - 1);
     const up = i % 2 === 0;
     const y = up ? 22 : 130;
-    const col = { en_ligne: "#2bb673", hors_ligne: "#ff4d55" }[c.status] || "#f5a524";
+    const col = { en_ligne: "#15924f", hors_ligne: "#e5383b" }[c.status] || "#d98a04";
     s += `<line x1="${x}" y1="${up ? y + 9 : y - 9}" x2="${x}" y2="${up ? Y0 : Y1}" stroke="${col}" stroke-dasharray="3 3" opacity=".7"/>`;
-    s += `<g class="rw-cam" data-cam="${c.id}"><circle class="node" cx="${x}" cy="${y}" r="8" fill="${col}" stroke="#07121f" stroke-width="3"/>`;
-    s += `<text x="${x + 14}" y="${y + 4}" fill="#e6eef6" font-size="12.5" font-weight="600">${esc(c.name)}</text>`;
-    s += `<text x="${x + 14}" y="${y + (up ? 18 : -12)}" fill="#8ba3bc" font-size="11">${esc(c.zone)}</text></g>`;
+    s += `<g class="rw-cam" data-cam="${c.id}"><circle class="node" cx="${x}" cy="${y}" r="8" fill="${col}" stroke="#ffffff" stroke-width="3"/>`;
+    s += `<text x="${x + 14}" y="${y + 4}" fill="#13283d" font-size="12.5" font-weight="600">${esc(c.name)}</text>`;
+    s += `<text x="${x + 14}" y="${y + (up ? 18 : -12)}" fill="#5b7189" font-size="11">${esc(c.zone)}</text></g>`;
     open.filter((a) => a.camera_id === c.id).forEach((a, k) => {
       const ax = Math.max(X0 + 4, Math.min(X1 - 4, x + ((a.x1 + a.x2) / 2 / (a.frame_w || 1) - 0.5) * 90));
       const ay = Y0 + 6 + (((a.y1 + a.y2) / 2) / (a.frame_h || 1)) * (Y1 - Y0 - 12);
-      const ac = a.kind === "inconnu" ? "#3b8edb" : a.level === "urgent" ? "#ff4d55" : "#f5a524";
+      const ac = a.kind === "inconnu" ? "#2563eb" : a.level === "urgent" ? "#e5383b" : "#d98a04";
       s += `<g class="rw-cam" data-cam="${c.id}"><circle cx="${ax}" cy="${ay}" r="7" fill="${ac}" opacity=".25"><animate attributeName="r" values="6;12;6" dur="1.6s" repeatCount="indefinite"/></circle>`;
       s += `<rect x="${ax - 4}" y="${ay - 4}" width="8" height="8" fill="none" stroke="${ac}" stroke-width="2"/></g>`;
     });
