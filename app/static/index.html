@@ -56,7 +56,7 @@
       <div class="label">OUTILS</div>
       <nav class="nav">
         <button data-view="cameras">Capteurs</button>
-        <button data-view="analyse" data-right="analyser">Analyse d'image</button>
+        <button data-view="analyse" data-right="analyser">Analyse photo / vidéo</button>
         <button data-view="users" data-right="comptes">Comptes</button>
         <button data-view="system">Système</button>
       </nav>
@@ -178,16 +178,32 @@
         </div>
       </section>
 
-      <!-- Analyse d'image -->
+      <!-- Analyse d'une photo ou d'une vidéo -->
       <section id="view-analyse" class="view hidden">
-        <div class="heading"><div><h1>Analyse d'image</h1><p>Analyse ponctuelle d'une photo (drone de levée de doute, photo d'agent).</p></div></div>
-        <div class="layout even">
+        <div class="heading"><div><h1>Analyse photo / vidéo</h1><p>Analyse ponctuelle d'une photo ou d'une vidéo (ronde filmée, drone de levée de doute, photo d'agent).</p></div></div>
+        <div class="tabs seg" id="ana-tabs"><button class="active" data-mode="photo">Photo</button><button data-mode="video">Vidéo</button></div>
+        <div class="layout even" id="ana-photo">
           <div class="panel"><div class="pb">
             <div class="upload"><input type="file" id="img-input" accept="image/*">
               <label class="check">Tuiles <select id="img-tiles"><option value="1">1</option><option value="2">2 × 2</option><option value="3">3 × 3</option></select></label></div>
             <img id="img-result" class="media-preview hidden" alt="Résultat de l'analyse">
           </div></div>
           <div class="panel"><div class="ph"><div><h3>Résultat</h3><p id="img-meta">—</p></div></div><div class="pb" id="img-dets"><div class="empty">Aucune image analysée.</div></div></div>
+        </div>
+        <div class="layout even hidden" id="ana-video">
+          <div class="panel"><div class="pb">
+            <div class="upload">
+              <input type="file" id="vid-input" accept="video/*,.mp4,.mov,.avi,.mkv,.webm,.m4v,.3gp">
+              <label class="check">Images par seconde <select id="vid-fps"><option value="1">1 (rapide)</option><option value="2" selected>2</option><option value="4">4 (précis)</option></select></label>
+              <label class="check">Tuiles <select id="vid-tiles"><option value="1">1</option><option value="2">2 × 2</option></select></label>
+              <button class="btn primary" id="vid-start" disabled>Lancer l'analyse</button>
+            </div>
+            <div class="vid-progress hidden" id="vid-progress"><div class="bar"><span id="vid-bar"></span></div>
+              <div class="row-between"><span class="tiny" id="vid-status">—</span><button class="btn ghost" id="vid-cancel">Annuler</button></div></div>
+            <div class="vid-wrap hidden" id="vid-wrap"><video id="vid-player" controls playsinline muted></video><canvas id="vid-canvas"></canvas></div>
+            <p class="tiny hidden" id="vid-hint">Pendant la lecture, les cadres montrent les débris repérés : rouge si le modèle est sûr à plus de 60 %, orange s'il faut vérifier. Cliquez sur un débris à droite pour aller à ce moment.</p>
+          </div></div>
+          <div class="panel"><div class="ph"><div><h3>Débris trouvés</h3><p id="vid-meta">—</p></div></div><div class="pb" id="vid-dets"><div class="empty">Choisissez une vidéo puis lancez l'analyse.</div></div></div>
         </div>
       </section>
 

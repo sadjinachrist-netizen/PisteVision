@@ -78,7 +78,7 @@ function ask({ title, text = "", fields, okLabel = "Valider", submit, onRender }
 }
 
 // ================= Navigation =================
-const TITLES = { overview: "Vue d'ensemble", alerts: "Alertes", history: "Journal", cameras: "Capteurs", analyse: "Analyse d'image", users: "Comptes", system: "Système" };
+const TITLES = { overview: "Vue d'ensemble", alerts: "Alertes", history: "Journal", cameras: "Capteurs", analyse: "Analyse photo / vidéo", users: "Comptes", system: "Système" };
 function show(view) {
   $$(".view").forEach((v) => v.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
@@ -537,6 +537,140 @@ $("#img-input").addEventListener("change", async (e) => {
       : `<div class="empty">Aucun débris détecté au-dessus du seuil.</div>`;
   } catch (err) { $("#img-meta").textContent = "Erreur : " + err.message; }
 });
+
+// ================= Analyse d'une vidéo =================
+document.querySelectorAll("#ana-tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("#ana-tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  $("#ana-photo").classList.toggle("hidden", b.dataset.mode !== "photo");
+  $("#ana-video").classList.toggle("hidden", b.dataset.mode !== "video");
+}));
+
+const V = { job: null, timer: null, frames: [], step: 0.5, size: [0, 0], url: null };
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+$("#vid-input").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  $("#vid-start").disabled = !file;
+  if (!file) return;
+  if (V.url) URL.revokeObjectURL(V.url);
+  V.url = URL.createObjectURL(file);
+  V.frames = [];
+  $("#vid-player").src = V.url;
+  $("#vid-wrap").classList.remove("hidden");
+  $("#vid-hint").classList.add("hidden");
+  $("#vid-meta").textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} Mo`;
+  $("#vid-dets").innerHTML = `<div class="empty">Vidéo prête. Cliquez sur « Lancer l'analyse ».</div>`;
+  if (!V.loop) { V.loop = true; drawVideoBoxes(); }
+});
+
+$("#vid-start").addEventListener("click", async () => {
+  const file = $("#vid-input").files[0];
+  if (!file) return;
+  const body = new FormData();
+  body.append("file", file);
+  $("#vid-start").disabled = true;
+  $("#vid-progress").classList.remove("hidden");
+  $("#vid-cancel").classList.remove("hidden");
+  $("#vid-bar").style.width = "0%";
+  $("#vid-status").textContent = "Envoi de la vidéo à la station…";
+  try {
+    const fps = $("#vid-fps").value;
+    const r = await fetch(`/api/detect-video?fps=${fps}&tiles=${$("#vid-tiles").value}`, { method: "POST", body, credentials: "same-origin" });
+    if (r.status === 401) return showLogin("Session expirée : reconnectez-vous.");
+    if (!r.ok) throw new Error((await r.json()).detail);
+    V.job = (await r.json()).id;
+    V.step = 1 / Number(fps);
+    clearInterval(V.timer);
+    V.timer = setInterval(pollVideo, 800);
+  } catch (err) {
+    $("#vid-status").textContent = "Erreur : " + err.message;
+    $("#vid-start").disabled = false;
+  }
+});
+
+$("#vid-cancel").addEventListener("click", async () => {
+  if (V.job) await fetch(`/api/detect-video/${V.job}/annuler`, { method: "POST", credentials: "same-origin" });
+});
+
+async function pollVideo() {
+  try {
+    const r = await fetch(`/api/detect-video/${V.job}?cadres=1`, { credentials: "same-origin" });
+    if (!r.ok) throw new Error((await r.json()).detail);
+    const d = await r.json();
+    $("#vid-bar").style.width = `${Math.round(d.progression * 100)}%`;
+    if (d.statut === "analyse" || d.statut === "attente") {
+      $("#vid-status").textContent = `Analyse en cours : ${Math.round(d.progression * 100)} % · ${d.images_analysees} images · ${d.temps_s} s`;
+      return;
+    }
+    clearInterval(V.timer);
+    $("#vid-start").disabled = false;
+    $("#vid-cancel").classList.add("hidden");
+    if (d.statut === "erreur") { $("#vid-status").textContent = "Erreur : " + d.erreur; return; }
+    $("#vid-status").textContent = `${d.statut === "annule" ? "Analyse annulée" : "Analyse terminée"} : ${d.images_analysees} images en ${d.temps_s} s`;
+    V.frames = d.cadres || [];
+    V.size = d.taille;
+    showVideoResult(d);
+  } catch (err) {
+    clearInterval(V.timer);
+    $("#vid-status").textContent = "Erreur : " + err.message;
+    $("#vid-start").disabled = false;
+  }
+}
+
+function showVideoResult(d) {
+  const urgent = d.objets.filter((o) => o.urgent).length;
+  $("#vid-meta").textContent = `${d.objets.length} débris · ${urgent} sûr(s) à plus de 60 % · vidéo de ${mmss(d.duree_s)} · ${d.taille[0]}×${d.taille[1]} px`;
+  $("#vid-hint").classList.remove("hidden");
+  $("#vid-dets").innerHTML = d.objets.length
+    ? `<div class="vid-list">${d.objets.map((o) => `
+        <div class="vid-item" data-t="${o.meilleur_s}">
+          <img src="/api/detect-video/${d.id}/${o.n}.jpg" alt="${esc(o.objet)}" loading="lazy">
+          <div><div><span class="t">${mmss(o.debut_s)}</span> · <b>${esc(o.objet)}</b>
+            ${o.urgent ? '<span class="badge-u">Urgent</span>' : '<span class="badge-w">À vérifier</span>'}</div>
+            <div class="tiny">Confiance max ${pct(o.confiance)} · vu sur ${o.vu} image(s) · de ${mmss(o.debut_s)} à ${mmss(o.fin_s)}</div></div>
+        </div>`).join("")}</div>`
+    : `<div class="empty">Aucun débris détecté au-dessus du seuil dans cette vidéo.</div>`;
+  document.querySelectorAll(".vid-item").forEach((el) => el.addEventListener("click", () => {
+    const p = $("#vid-player");
+    p.currentTime = Number(el.dataset.t);
+    p.pause();
+    p.scrollIntoView({ behavior: "smooth", block: "center" });
+  }));
+}
+
+function framesAt(t) {
+  // Dernière image analysée avant t, si elle est assez proche (sinon pas de cadre : rien n'était visible)
+  let lo = 0, hi = V.frames.length - 1, best = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (V.frames[mid].t <= t + 0.05) { best = V.frames[mid]; lo = mid + 1; } else hi = mid - 1;
+  }
+  return best && t - best.t <= V.step * 1.2 ? best.d : [];
+}
+
+function drawVideoBoxes() {
+  const p = $("#vid-player"), c = $("#vid-canvas");
+  const w = p.clientWidth, h = p.clientHeight;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, w, h);
+  const vw = p.videoWidth || V.size[0], vh = p.videoHeight || V.size[1];
+  if (vw && vh && V.frames.length) {
+    const sc = Math.min(w / vw, h / vh), ox = (w - vw * sc) / 2, oy = (h - vh * sc) / 2;
+    const kx = vw / (V.size[0] || vw), ky = vh / (V.size[1] || vh);
+    ctx.lineWidth = 2;
+    ctx.font = "600 12px Segoe UI, Arial, sans-serif";
+    for (const [x1, y1, x2, y2, label, conf] of framesAt(p.currentTime)) {
+      const X = ox + x1 * kx * sc, Y = oy + y1 * ky * sc, W = (x2 - x1) * kx * sc, H = (y2 - y1) * ky * sc;
+      const col = conf >= 0.6 ? "#e5383b" : "#e0702c";
+      ctx.strokeStyle = col; ctx.strokeRect(X, Y, W, H);
+      const txt = `${label} ${Math.round(conf * 100)} %`, tw = ctx.measureText(txt).width + 8;
+      ctx.fillStyle = col; ctx.fillRect(X, Math.max(0, Y - 18), tw, 18);
+      ctx.fillStyle = "#fff"; ctx.fillText(txt, X + 4, Math.max(13, Y - 5));
+    }
+  }
+  requestAnimationFrame(drawVideoBoxes);
+}
 
 // ================= Notifications =================
 let toastTimer;

@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import time
 import zipfile
 from contextlib import asynccontextmanager
@@ -32,6 +33,7 @@ from .db import ROLES, STATUSES, Database, now_iso
 from .detector import YoloOnnxDetector, draw
 from .tracker import Track, iou
 from .unknown import UNKNOWN_LABEL
+from .video_analysis import VideoAnalyzer
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = Path(os.getenv("PV_RUNTIME", ROOT / "runtime"))
@@ -51,6 +53,8 @@ SETTINGS = {
     "forget_s": float(os.getenv("PV_FORGET_S", 3.0)),
 }
 MAX_FRAME_BYTES = 2_000_000
+MAX_VIDEO_BYTES = int(os.getenv("PV_VIDEO_MAX_MO", 1024)) * 1024 * 1024
+VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".3gp"}
 
 
 class Broadcaster:
@@ -71,6 +75,7 @@ class Broadcaster:
 class State:
     db: Database
     detector: YoloOnnxDetector | None = None
+    videos: VideoAnalyzer | None = None
     workers: dict[int, CameraWorker] = {}
     bus = Broadcaster()
     started = time.time()
@@ -183,6 +188,8 @@ async def lifespan(app: FastAPI):
         log("systeme", msg)
     if MODEL_PATH.exists():
         S.detector = YoloOnnxDetector(str(MODEL_PATH), conf=SETTINGS["conf"])
+        shutil.rmtree(RUNTIME / "videos", ignore_errors=True)  # analyses vidéo d'une session précédente
+        S.videos = VideoAnalyzer(S.detector, RUNTIME / "videos")
         log("systeme", f"Modèle chargé : {MODEL_PATH.name} ({len(S.detector.names)} classes)")
     else:
         log("panne", f"Modèle introuvable : {MODEL_PATH} — aucune détection possible")
@@ -785,6 +792,57 @@ async def detect(file: UploadFile = File(...), tiles: int = 1, _: dict = Depends
         "image": "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode(),
         "taille": [img.shape[1], img.shape[0]],
     }
+
+
+# ---------- Analyse d'une vidéo importée (ronde filmée, vidéo de drone) ----------
+@app.post("/api/detect-video")
+async def detect_video(file: UploadFile = File(...), tiles: int = 1, fps: float = 2.0,
+                       u: dict = Depends(need("analyser"))):
+    if S.videos is None:
+        raise HTTPException(503, "Modèle non chargé")
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in VIDEO_EXT:
+        raise HTTPException(400, "Format non pris en charge : MP4, MOV, AVI, MKV, WEBM, M4V ou 3GP")
+    if S.videos.busy():
+        raise HTTPException(409, "Une vidéo est déjà en cours d'analyse : attendez la fin ou annulez-la")
+    tmp = RUNTIME / "videos" / f"import_{uuid4().hex}{ext}"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    size = 0
+    with tmp.open("wb") as fh:
+        while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_VIDEO_BYTES:
+                fh.close()
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(413, f"Vidéo trop lourde (maximum {MAX_VIDEO_BYTES // (1024 * 1024)} Mo)")
+            fh.write(chunk)
+    job = S.videos.start(tmp, file.filename or "video", max(0.5, min(fps, 8.0)), max(1, min(tiles, 3)))
+    log("systeme", f"Analyse vidéo lancée par {u['full_name']} : {job.name}")
+    return job.summary()
+
+
+@app.get("/api/detect-video/{jid}")
+def detect_video_status(jid: str, cadres: bool = False, _: dict = Depends(need("analyser"))):
+    job = S.videos.jobs.get(jid) if S.videos else None
+    if not job:
+        raise HTTPException(404, "Analyse introuvable")
+    return job.summary(with_frames=cadres and job.status in ("termine", "annule"))
+
+
+@app.post("/api/detect-video/{jid}/annuler")
+def detect_video_cancel(jid: str, _: dict = Depends(need("analyser"))):
+    if not (S.videos and S.videos.cancel(jid)):
+        raise HTTPException(404, "Aucune analyse en cours avec cet identifiant")
+    return {"ok": True}
+
+
+@app.get("/api/detect-video/{jid}/{n}.jpg")
+def detect_video_image(jid: str, n: int, _: dict = Depends(need("analyser"))):
+    job = S.videos.jobs.get(jid) if S.videos else None
+    f = job.out_dir / f"{n}.jpg" if job else None
+    if not f or not f.exists():
+        raise HTTPException(404, "Image introuvable")
+    return FileResponse(f, media_type="image/jpeg")
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

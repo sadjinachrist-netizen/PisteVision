@@ -217,3 +217,21 @@ main { min-width: 0; }
 .pending { border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
 .pendrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+/* Analyse photo / vidéo */
+.tabs.seg { padding: 0 0 14px; }
+.tabs.seg button { border: 1px solid var(--line2); background: var(--panel); padding: 7px 16px; }
+.tabs.seg button.active { background: var(--sky, #0284c7); border-color: var(--sky, #0284c7); color: #fff; }
+.vid-progress { margin-top: 14px; }
+.vid-progress .bar { height: 8px; border-radius: 99px; background: var(--panel2); overflow: hidden; border: 1px solid var(--line); }
+.vid-progress .bar span { display: block; height: 100%; width: 0; background: var(--orange); transition: width .4s; }
+.row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 6px; }
+.vid-wrap { position: relative; margin-top: 14px; border-radius: 10px; overflow: hidden; background: #000; }
+.vid-wrap video { display: block; width: 100%; max-height: 60vh; }
+.vid-wrap canvas { position: absolute; left: 0; top: 0; pointer-events: none; }
+.vid-list { display: grid; gap: 10px; }
+.vid-item { display: grid; grid-template-columns: 120px 1fr; gap: 12px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; background: var(--panel); }
+.vid-item:hover { border-color: var(--orange); }
+.vid-item img { width: 120px; height: 72px; object-fit: cover; border-radius: 7px; background: var(--panel2); }
+.vid-item .t { font-weight: 700; color: var(--sky, #0284c7); font-variant-numeric: tabular-nums; }
+.vid-item .badge-u { font-size: 11px; font-weight: 700; color: #c62828; background: #fff5f5; border: 1px solid rgba(229,56,59,.35); border-radius: 99px; padding: 1px 7px; margin-left: 6px; }
+.vid-item .badge-w { font-size: 11px; font-weight: 700; color: #a15c00; background: #fff8e6; border: 1px solid rgba(245,158,11,.4); border-radius: 99px; padding: 1px 7px; margin-left: 6px; }
