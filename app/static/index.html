@@ -50,6 +50,7 @@
         <button data-view="overview" class="active">Vue d'ensemble</button>
         <button data-view="alerts">Alertes <span class="count zero" id="nav-open">0</span></button>
         <button data-view="history">Journal</button>
+        <button data-view="stats">Statistiques</button>
       </nav>
     </div>
     <div>
@@ -138,6 +139,21 @@
       <section id="view-history" class="view hidden">
         <div class="heading"><div><h1>Journal</h1><p>Alertes, décisions, connexions, pannes de capteurs et événements système (traçabilité).</p></div></div>
         <div class="panel"><div class="pb" id="events-full"></div></div>
+      </section>
+
+      <!-- Statistiques -->
+      <section id="view-stats" class="view hidden">
+        <div class="heading"><div><h1>Statistiques</h1><p>Bilan de l'année : le débris le plus rencontré, le classement complet et la répartition par mois, famille et zone.</p></div>
+          <div class="actions">
+            <select id="st-year" aria-label="Année"></select>
+            <select id="st-base" aria-label="Alertes comptées">
+              <option value="detectes">Débris détectés (hors faux positifs)</option>
+              <option value="confirmes">Débris confirmés par un agent</option>
+            </select>
+            <a class="btn" id="st-csv" href="/api/stats/annee.csv">Exporter CSV</a>
+            <button class="btn primary" id="st-print">Imprimer le bilan</button>
+          </div></div>
+        <div id="st-body"></div>
       </section>
 
       <!-- Capteurs -->

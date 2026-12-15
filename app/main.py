@@ -200,7 +200,9 @@ async def lifespan(app: FastAPI):
     for cam in S.db.cameras():
         if cam["enabled"]:
             start_worker(cam)
+    report_task = asyncio.create_task(year_report_loop())
     yield
+    report_task.cancel()
     for w in S.workers.values():
         w.stop()
 
@@ -749,6 +751,79 @@ def delete_nom(nid: int, u: dict = Depends(need("noms"))):
 def stats():
     hours = sum(w.online_s for w in S.workers.values()) / 3600
     return S.db.stats(S.started_iso, hours)
+
+
+# ---------- Statistiques annuelles ----------
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+        "novembre", "décembre"]
+
+
+def jma(iso: str) -> str:
+    return f"{iso[8:10]}/{iso[5:7]}/{iso[:4]}"
+
+
+def annual(annee: int | None, base: str) -> dict:
+    if base not in ("detectes", "confirmes"):
+        raise HTTPException(400, "base : detectes ou confirmes")
+    annee = annee or datetime.now().year
+    if not 2000 <= annee <= 2100:
+        raise HTTPException(400, "Année invalide")
+    d = S.db.annual_stats(annee, base)
+    fam = dict(FAMILLES)
+    for t in d["classement"]:
+        t["famille_nom"] = fam.get(t["famille"] or "", "Non classé")
+    for f in d["par_famille"]:
+        f["nom"] = fam.get(f["famille"], "Non classé")
+    return d
+
+
+@app.get("/api/stats/annee")
+def annual_stats(annee: int | None = None, base: str = "detectes"):
+    return annual(annee, base)
+
+
+@app.get("/api/stats/annee.csv")
+def annual_stats_csv(annee: int | None = None, base: str = "detectes"):
+    d = annual(annee, base)
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow([f"Bilan PisteVision {d['annee']}",
+                "débris confirmés par un agent" if base == "confirmes" else "alertes hors faux positifs"])
+    w.writerow(["Rang", "Débris", "Famille", "Nombre", "Part (%)", "Dont urgentes", "Mois le plus fréquent",
+                "Première fois", "Dernière fois"] + [m.capitalize() for m in MOIS])
+    for i, t in enumerate(d["classement"], 1):
+        w.writerow([i, t["nom"], t["famille_nom"], t["n"], round(t["part"] * 100, 1), t["urgent"],
+                    MOIS[t["mois_pic"] - 1], jma(t["premier"]), jma(t["dernier"])] + t["mois"])
+    if d["inconnus_non_nommes"]:
+        w.writerow(["", "Objets inconnus non nommés", "", d["inconnus_non_nommes"]])
+    w.writerow(["", "Total", "", d["total"]])
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=pistevision_bilan_{d['annee']}.csv"})
+
+
+def year_report() -> None:
+    """Au premier passage de la nouvelle année, inscrit au journal le bilan de l'année écoulée (une seule fois)."""
+    year = datetime.now().year - 1
+    prefix = f"Bilan de l'année {year}"
+    if S.db.has_event(prefix) or year not in S.db.alert_years():
+        return
+    d = S.db.annual_stats(year, "detectes")
+    if d["top"]:
+        t = d["top"]
+        msg = (f"{prefix} : {d['total']} débris détectés ; le plus rencontré : {t['nom']} "
+               f"({t['n']} fois, {round(t['part'] * 100)} %)")
+    else:
+        msg = f"{prefix} : {d['total']} débris détectés"
+    log("systeme", msg)
+
+
+async def year_report_loop() -> None:
+    while True:
+        try:
+            year_report()
+        except Exception as e:  # le bilan ne doit jamais arrêter la station
+            print("Bilan annuel :", e)
+        await asyncio.sleep(3600)
 
 
 @app.get("/api/events")

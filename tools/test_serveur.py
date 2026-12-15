@@ -153,6 +153,26 @@ with TestClient(app) as c:
 
     s = ag.get("/api/stats").json()
     check(s["heures_camera"] > 0, f"temps de surveillance compté ({s['heures_camera']} h)")
+    # Statistiques annuelles : l'année dernière, 3 boulons et 1 écrou ; 3 faux positifs « écrou » ne comptent pas
+    from datetime import datetime as _dt  # noqa: E402
+    from app.main import S, year_report  # noqa: E402
+    an = _dt.now().year - 1
+    for i, (lab, st) in enumerate([("Bolt", "traite"), ("Bolt", "traite"), ("Bolt", "a_verifier"), ("Nut", "traite"),
+                                   ("Nut", "faux_positif"), ("Nut", "faux_positif"), ("Nut", "faux_positif")]):
+        ts = f"{an}-0{i + 1}-15T10:00:00"
+        S.db.add_alert({"id": f"ST-{i}", "camera_id": cid, "camera_name": "Test", "zone": "Piste 04", "label": lab,
+                        "conf": 0.8, "created_at": ts, "last_seen_at": ts, "status": st, "kind": "connu", "level": "urgent"})
+    st = ag.get(f"/api/stats/annee?annee={an}").json()
+    check(st["total"] == 4 and st["top"]["nom"] == "Boulon" and st["top"]["n"] == 3 and st["par_statut"]["faux_positif"] == 3,
+          f"bilan {an} : Boulon premier (3 sur 4), faux positifs exclus")
+    st = ag.get(f"/api/stats/annee?annee={an}&base=confirmes").json()
+    check(st["total"] == 3 and st["top"]["n"] == 2, "bilan sur les seuls débris confirmés")
+    csvr = ag.get(f"/api/stats/annee.csv?annee={an}")
+    check(csvr.status_code == 200 and "1;Boulon;" in csvr.text, "bilan exporté en CSV")
+    check(ag.get("/api/stats/annee?base=autre").status_code == 400, "base de calcul inconnue refusée")
+    year_report(); year_report()
+    bilans = [e for e in ag.get("/api/events?limit=50").json() if e["message"].startswith(f"Bilan de l'année {an}")]
+    check(len(bilans) == 1 and "Boulon" in bilans[0]["message"], "bilan de l'année inscrit une seule fois au journal")
     check(c.post("/api/logout").status_code == 200 and c.get("/api/alerts").status_code == 401, "déconnexion")
 
 print("\nTous les tests sont passés.")

@@ -271,6 +271,79 @@ class Database:
             "faux_positifs_par_heure": round(fp_session / camera_hours, 2) if camera_hours >= 0.05 else None,
         }
 
+    # Statistiques annuelles
+    def alert_years(self) -> list[int]:
+        return [int(r["y"]) for r in self._q("SELECT DISTINCT substr(created_at, 1, 4) AS y FROM alerts ORDER BY y DESC")]
+
+    def annual_stats(self, year: int, base: str = "detectes") -> dict:
+        """Bilan d'une année. base = "detectes" : toutes les alertes sauf les faux positifs ;
+        base = "confirmes" : seulement les débris confirmés ou retirés par un agent."""
+        y = f"{year:04d}"
+        rows = self._q("SELECT * FROM alerts WHERE substr(created_at, 1, 4) = ?", (y,))
+        statuts = {"a_verifier": 0, "confirme": 0, "traite": 0, "faux_positif": 0}
+        for r in rows:
+            statuts[r["status"]] = statuts.get(r["status"], 0) + 1
+        keep = ("confirme", "traite") if base == "confirmes" else ("a_verifier", "confirme", "traite")
+        rows = [r for r in rows if r["status"] in keep]
+
+        # Nom affiché en français et famille, d'après le catalogue (classe du modèle -> nom officiel).
+        cat = {}
+        for n in self._q("SELECT * FROM noms"):
+            cat.setdefault(n["classe"], n)
+            cat.setdefault(n["nom"], n)
+
+        def ident(r):
+            raw = r.get("label_agent") or r["label"]
+            n = cat.get(raw)
+            nom = n["nom"] if n else raw
+            fam = r.get("famille_agent") or (n["famille"] if n else None)
+            return nom, fam
+
+        types: dict[str, dict] = {}
+        mois, familles, zones = [0] * 12, {}, {}
+        inconnus_non_nommes = 0
+        for r in rows:
+            m = int(r["created_at"][5:7]) - 1
+            mois[m] += 1
+            zones[r["zone"]] = zones.get(r["zone"], 0) + 1
+            if r.get("kind") == "inconnu" and not r.get("label_agent"):
+                inconnus_non_nommes += 1
+                continue
+            nom, fam = ident(r)
+            familles[fam or "autre"] = familles.get(fam or "autre", 0) + 1
+            t = types.setdefault(nom, {"nom": nom, "famille": fam, "n": 0, "urgent": 0, "mois": [0] * 12,
+                                       "premier": r["created_at"], "dernier": r["created_at"], "conf_max": 0.0})
+            t["n"] += 1
+            t["mois"][m] += 1
+            t["urgent"] += 1 if r.get("level") == "urgent" else 0
+            t["premier"] = min(t["premier"], r["created_at"])
+            t["dernier"] = max(t["dernier"], r["created_at"])
+            t["conf_max"] = max(t["conf_max"], float(r["conf"] or 0))
+
+        total = len(rows)
+        nommes = total - inconnus_non_nommes
+        classement = sorted(types.values(), key=lambda t: (-t["n"], t["premier"]))
+        for t in classement:
+            t["part"] = round(t["n"] / nommes, 3) if nommes else 0
+            t["mois_pic"] = max(range(12), key=lambda i: t["mois"][i]) + 1
+        top = classement[0] if classement else None
+        ex_aequo = [t["nom"] for t in classement[1:] if top and t["n"] == top["n"]]
+        prev = self._q("SELECT COUNT(*) AS n FROM alerts WHERE substr(created_at, 1, 4) = ? AND status IN (%s)"
+                       % ",".join("?" * len(keep)), (f"{year - 1:04d}", *keep))[0]["n"]
+        return {
+            "annee": year, "base": base, "annees": self.alert_years(),
+            "en_cours": year == datetime.now().year,
+            "total": total, "annee_precedente": prev, "par_statut": statuts,
+            "inconnus_non_nommes": inconnus_non_nommes,
+            "top": top, "ex_aequo": ex_aequo, "classement": classement,
+            "par_mois": mois,
+            "par_famille": sorted(({"famille": k, "n": v} for k, v in familles.items()), key=lambda x: -x["n"]),
+            "par_zone": sorted(({"zone": k, "n": v} for k, v in zones.items()), key=lambda x: -x["n"]),
+        }
+
+    def has_event(self, prefix: str) -> bool:
+        return bool(self._q("SELECT 1 FROM events WHERE message LIKE ? LIMIT 1", (prefix + "%",)))
+
     # Journal
     def log(self, type_: str, message: str, camera_id: int | None = None, alert_id: str | None = None) -> dict:
         ts = now_iso()

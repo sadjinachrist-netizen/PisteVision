@@ -78,7 +78,7 @@ function ask({ title, text = "", fields, okLabel = "Valider", submit, onRender }
 }
 
 // ================= Navigation =================
-const TITLES = { overview: "Vue d'ensemble", alerts: "Alertes", history: "Journal", cameras: "Capteurs", analyse: "Analyse photo / vidéo", users: "Comptes", system: "Système" };
+const TITLES = { overview: "Vue d'ensemble", alerts: "Alertes", history: "Journal", stats: "Statistiques", cameras: "Capteurs", analyse: "Analyse photo / vidéo", users: "Comptes", system: "Système" };
 function show(view) {
   $$(".view").forEach((v) => v.classList.add("hidden"));
   $(`#view-${view}`).classList.remove("hidden");
@@ -87,6 +87,7 @@ function show(view) {
   if (view === "system") renderSystem();
   if (view === "users") refreshUsers();
   if (view === "alerts") refreshLearn();
+  if (view === "stats") renderStats();
 }
 $$(".nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
 
@@ -537,6 +538,75 @@ $("#img-input").addEventListener("change", async (e) => {
       : `<div class="empty">Aucun débris détecté au-dessus du seuil.</div>`;
   } catch (err) { $("#img-meta").textContent = "Erreur : " + err.message; }
 });
+
+// ================= Statistiques annuelles =================
+const MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+const MOIS_LONG = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+const dmy = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "—");
+const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
+
+async function renderStats() {
+  const year = $("#st-year").value, base = $("#st-base").value;
+  const q = `?base=${base}${year ? `&annee=${year}` : ""}`;
+  let d;
+  try { d = await api(`/api/stats/annee${q}`); } catch (e) { $("#st-body").innerHTML = `<div class="panel"><div class="empty">${esc(e.message)}</div></div>`; return; }
+  const years = [...new Set([new Date().getFullYear(), ...d.annees])].sort((a, b) => b - a);
+  $("#st-year").innerHTML = years.map((y) => `<option value="${y}" ${y === d.annee ? "selected" : ""}>${y}</option>`).join("");
+  $("#st-csv").href = `/api/stats/annee.csv?annee=${d.annee}&base=${base}`;
+
+  const quoi = base === "confirmes" ? "débris confirmés par un agent" : "débris détectés (faux positifs exclus)";
+  const periode = d.en_cours ? `année ${d.annee} en cours, au ${dmy(new Date().toISOString())}` : `année ${d.annee}`;
+  if (!d.total) {
+    $("#st-body").innerHTML = `<div class="panel"><div class="empty">Aucun ${esc(quoi)} pour l'${esc(periode)}.</div></div>`;
+    return;
+  }
+  const t = d.top;
+  const evol = d.annee_precedente
+    ? (() => { const v = Math.round((d.total - d.annee_precedente) / d.annee_precedente * 100); return `${v > 0 ? "+" : ""}${v} % par rapport à ${d.annee - 1} (${d.annee_precedente})`; })()
+    : `pas de données pour ${d.annee - 1}`;
+  const hero = t ? `
+    <div class="st-hero">
+      <div class="st-rank">N° 1</div>
+      <div class="st-hero-main">
+        <div class="k">Débris le plus rencontré · ${esc(periode)}</div>
+        <div class="st-name">${esc(t.nom)}</div>
+        <div class="muted">${esc(t.famille_nom)} · ${plural(t.n, "fois", "fois")} sur ${d.total - d.inconnus_non_nommes} débris identifiés (${pct(t.part)})
+          · surtout en ${MOIS_LONG[t.mois_pic - 1]} · ${plural(t.urgent, "alerte urgente", "alertes urgentes")}</div>
+        ${d.ex_aequo.length ? `<div class="tiny">À égalité avec : ${d.ex_aequo.map(esc).join(", ")}</div>` : ""}
+      </div>
+      <div class="st-hero-n"><b>${t.n}</b><span>détections</span></div>
+    </div>` : `<div class="panel"><div class="empty">Seulement des objets inconnus non nommés cette année : nommez-les depuis la page Alertes.</div></div>`;
+
+  const maxM = Math.max(...d.par_mois, 1);
+  const months = d.par_mois.map((n, i) => `<div class="st-col" title="${MOIS_LONG[i]} : ${n}"><span class="n">${n || ""}</span><div class="bar" style="height:${(n / maxM) * 100}%"></div><span class="m">${MOIS[i]}</span></div>`).join("");
+  const maxT = d.classement[0]?.n || 1;
+  const rows = d.classement.map((x, i) => `<tr class="${i === 0 ? "first" : ""}"><td>${i + 1}</td><td><b>${esc(x.nom)}</b></td><td class="muted">${esc(x.famille_nom)}</td>
+    <td><div class="st-barcell"><div class="st-hbar"><span style="width:${(x.n / maxT) * 100}%"></span></div><b>${x.n}</b></div></td><td>${pct(x.part)}</td><td>${x.urgent}</td>
+    <td class="muted">${MOIS_LONG[x.mois_pic - 1]}</td><td class="muted">${dmy(x.premier)} → ${dmy(x.dernier)}</td></tr>`).join("");
+  const list = (items, key) => { const m = Math.max(...items.map((x) => x.n), 1); return items.map((x) => `<div class="st-li"><span>${esc(x[key])}</span><div class="st-hbar"><span style="width:${(x.n / m) * 100}%"></span></div><b>${x.n}</b></div>`).join("") || `<div class="empty">—</div>`; };
+  const ps = d.par_statut;
+
+  $("#st-body").innerHTML = `
+    <div class="st-print-title"><b>PisteVision · Bilan ${d.annee}</b><span>${esc(quoi)} · édité le ${new Date().toLocaleDateString("fr-FR")}</span></div>
+    ${hero}
+    <div class="metrics st-metrics">
+      <div class="metric"><div class="k">${base === "confirmes" ? "Débris confirmés" : "Débris détectés"}</div><div class="value">${d.total}</div><div class="tiny">${esc(evol)}</div></div>
+      <div class="metric teal"><div class="k">Types différents</div><div class="value">${d.classement.length}</div><div class="tiny">sur l'année</div></div>
+      <div class="metric red"><div class="k">Retirés de la piste</div><div class="value">${ps.traite}</div><div class="tiny">${ps.confirme} confirmé(s) en attente de retrait</div></div>
+      <div class="metric amber"><div class="k">Encore à vérifier</div><div class="value">${ps.a_verifier}</div><div class="tiny">${plural(d.inconnus_non_nommes, "objet inconnu non nommé", "objets inconnus non nommés")}</div></div>
+      <div class="metric"><div class="k">Fausses alertes</div><div class="value">${ps.faux_positif}</div><div class="tiny">non comptées dans le bilan</div></div>
+    </div>
+    <div class="panel"><div class="ph"><div><h3>Détections par mois</h3><p>${esc(quoi)}</p></div></div><div class="pb"><div class="st-months">${months}</div></div></div>
+    <div class="panel"><div class="ph"><div><h3>Classement des débris</h3><p>Du plus rencontré au moins rencontré · nom donné par l'agent s'il a corrigé l'alerte</p></div></div>
+      <div class="tablewrap"><table class="table st-table"><thead><tr><th>Rang</th><th>Débris</th><th>Famille</th><th>Nombre</th><th>Part</th><th>Urgentes</th><th>Mois le plus fréquent</th><th>Première → dernière fois</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+    <div class="grid2">
+      <div class="panel"><div class="ph"><div><h3>Par famille</h3><p>Métal, outil, caoutchouc…</p></div></div><div class="pb">${list(d.par_famille, "nom")}</div></div>
+      <div class="panel"><div class="ph"><div><h3>Par zone de la piste</h3><p>Où les débris apparaissent le plus</p></div></div><div class="pb">${list(d.par_zone, "zone")}</div></div>
+    </div>`;
+}
+$("#st-year").addEventListener("change", renderStats);
+$("#st-base").addEventListener("change", renderStats);
+$("#st-print").addEventListener("click", () => window.print());
 
 // ================= Analyse d'une vidéo =================
 document.querySelectorAll("#ana-tabs button").forEach((b) => b.addEventListener("click", () => {
