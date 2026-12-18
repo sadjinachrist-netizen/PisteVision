@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0284c7">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PV Agent">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>PisteVision — Agent</title>
+<link rel="stylesheet" href="style.css?v=3">
+<style>
+  body { min-height: 100%; -webkit-tap-highlight-color: transparent; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 12px 14px calc(40px + env(safe-area-inset-bottom)); display: grid; gap: 12px; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .top .brand { padding: 0; }
+  .me-box { text-align: right; font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .me-box b { color: var(--text); }
+  .pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); display: inline-block; }
+  .dot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(21, 146, 79, .18); }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; background: var(--panel2); border-radius: 10px; padding: 3px; }
+  .tabs button { border: 0; background: transparent; padding: 9px; border-radius: 8px; font-weight: 700; color: var(--muted); }
+  .tabs button.active { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(15, 50, 90, .12); }
+  .list { display: grid; gap: 10px; }
+  .card { display: grid; grid-template-columns: 92px 1fr; gap: 11px; text-align: left; width: 100%; padding: 9px; background: var(--panel);
+    border: 1px solid var(--line); border-left: 5px solid var(--amber); border-radius: 12px; cursor: pointer; }
+  .card.urgent { border-left-color: var(--red); }
+  .card.inconnu { border-left-color: var(--blue); }
+  .card.closed { border-left-color: var(--line2); opacity: .85; }
+  .card img { width: 92px; height: 78px; object-fit: cover; border-radius: 8px; background: #0b1520; }
+  .card .t { display: flex; justify-content: space-between; gap: 6px; align-items: start; }
+  .card .t b { font-size: 15px; }
+  .card .m { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+  .card .loc { font-size: 13px; margin-top: 5px; font-weight: 700; color: var(--orange); }
+  .card .loc.none { color: var(--muted); font-weight: 600; }
+  .card .who2 { font-size: 12px; margin-top: 3px; color: var(--teal); font-weight: 600; }
+  .empty { text-align: center; color: var(--muted); padding: 34px 10px; line-height: 1.6; }
+  .back { border: 0; background: none; color: var(--orange); font-weight: 700; padding: 4px 0; font-size: 15px; }
+  .photo { width: 100%; border-radius: 12px; background: #0b1520; display: block; max-height: 46vh; object-fit: contain; }
+  .title { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .title h2 { margin: 0; font-size: 21px; }
+  .rows { display: grid; gap: 7px; font-size: 13.5px; }
+  .rows div { display: flex; justify-content: space-between; gap: 12px; }
+  .rows span { color: var(--muted); }
+  .rows b { text-align: right; }
+  .loc-box { display: grid; gap: 10px; justify-items: center; text-align: center; }
+  .loc-main { font-size: 18px; font-weight: 800; }
+  .loc-main.here { color: var(--green); }
+  .loc-sub { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  .radar { width: 100%; max-width: 270px; }
+  .actions { display: grid; gap: 9px; }
+  .btn.ok { background: var(--green); border-color: var(--green); color: #fff; }
+  .btn.big { min-height: 50px; font-size: 16px; }
+  .note-box { background: var(--panel2); border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.5; }
+  .banner { position: fixed; left: 10px; right: 10px; top: calc(10px + env(safe-area-inset-top)); z-index: 50; max-width: 540px; margin: 0 auto;
+    background: var(--red); color: #fff; border-radius: 12px; padding: 13px 14px; box-shadow: var(--shadow); font-weight: 700; cursor: pointer; }
+  .banner.surveiller { background: var(--amber); }
+  .banner small { display: block; font-weight: 500; opacity: .9; margin-top: 2px; }
+  .toast2 { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; background: #13283d; color: #fff;
+    padding: 11px 16px; border-radius: 10px; font-size: 13.5px; width: max-content; max-width: calc(100% - 28px); text-align: center; box-shadow: var(--shadow); }
+  .linkbtn { color: var(--orange); font-weight: 700; text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0284c7"/><path d="M12 26 15 6h2l3 20z" fill="#e6eef6"/><rect x="13.5" y="13" width="7" height="6" fill="none" stroke="#ff6b1a" stroke-width="2"/></svg>
+      <div><strong>Piste<span>Vision</span></strong><small>Agent de piste</small></div></div>
+    <div class="me-box hidden" id="who"><b id="me-name">—</b><br><a id="logout" href="#">Se déconnecter</a></div>
+  </div>
+
+  <!-- Connexion -->
+  <div class="panel hidden" id="login"><form class="pb form" id="login-form">
+    <h3>Connexion</h3><p class="muted">Compte agent : vous recevez les alertes et la position des débris.</p>
+    <label>Identifiant<input name="username" autocomplete="username" required></label>
+    <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
+    <div class="err" id="login-err"></div>
+    <button class="btn primary big" type="submit">Se connecter</button>
+  </form></div>
+
+  <div id="main" class="hidden" style="display:grid;gap:12px">
+    <div class="pills">
+      <span class="badge" id="p-conn"><span class="dot" id="conn-dot"></span> Connexion…</span>
+      <span class="badge" id="p-gps">Ma position : —</span>
+      <span class="badge hidden" id="p-compass">Boussole</span>
+    </div>
+
+    <!-- Liste -->
+    <div id="v-list" style="display:grid;gap:12px">
+      <div class="tabs"><button class="active" data-tab="open">À traiter <span id="n-open">0</span></button><button data-tab="done">Terminées</button></div>
+      <div class="list" id="list"></div>
+      <p class="tiny" style="text-align:center">Gardez cette page ouverte : les nouvelles alertes arrivent ici en direct, avec vibration et son.</p>
+    </div>
+
+    <!-- Fiche d'une alerte -->
+    <div id="v-detail" class="hidden" style="display:grid;gap:12px"></div>
+  </div>
+</div>
+<div class="banner hidden" id="banner"></div>
+<div class="toast2 hidden" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let me = null, cat = null, es = null, audio = null, wakeLock = null, geoWatch = null;
+let pos = null;        // position du téléphone de l'agent { lat, lon, acc, t }
+let heading = null;    // cap de la boussole (degrés, 0 = nord), null si indisponible
+let tab = "open", selected = null, sseOk = false, loaded = false;
+const alerts = new Map();
+
+// ---------- Serveur ----------
+async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: "same-origin", headers: { "Content-Type": "application/json" }, ...opts });
+  if (r.status === 401 && path !== "/api/login") { showLogin("Session expirée : reconnectez-vous."); throw new Error("Connexion requise"); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+function showLogin(msg = "") {
+  es?.close(); es = null;
+  $("#login").classList.remove("hidden"); $("#main").classList.add("hidden"); $("#who").classList.add("hidden");
+  $("#login-err").textContent = msg;
+}
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try { me = await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) }); start(); }
+  catch (err) { $("#login-err").textContent = err.message; }
+});
+$("#logout").onclick = async (e) => { e.preventDefault(); try { await api("/api/logout", { method: "POST" }); } catch {} showLogin(); };
+const can = () => me?.droits?.includes("decider");
+
+async function start() {
+  $("#login").classList.add("hidden"); $("#main").classList.remove("hidden"); $("#who").classList.remove("hidden");
+  $("#me-name").textContent = me.full_name || me.username;
+  try { cat = await api("/api/noms"); } catch {}
+  await reload();
+  connect();
+  startGeo();
+  startCompass();
+  keepAwake();
+}
+async function reload() {
+  try {
+    const list = await api("/api/alerts?limit=200");
+    // Alertes arrivées pendant une coupure du direct : on prévient pour la plus récente.
+    const fresh = loaded ? list.filter((a) => !alerts.has(a.id) && a.status === "a_verifier") : [];
+    alerts.clear(); list.forEach((a) => alerts.set(a.id, a));
+    loaded = true;
+    if (fresh.length) notify(fresh[0]);
+    render();
+  } catch {}
+}
+function connect() {
+  es?.close();
+  es = new EventSource("/api/stream");
+  es.addEventListener("hello", () => { setConn(true); reload(); });  // après une coupure : on rattrape les alertes manquées
+  es.addEventListener("alert", (e) => {
+    const a = JSON.parse(e.data), old = alerts.get(a.id);
+    alerts.set(a.id, a);
+    if (!old && a.status === "a_verifier") notify(a);
+    render();
+  });
+  es.onerror = () => setConn(false);
+}
+function setConn(on) {
+  sseOk = on;
+  $("#conn-dot").className = "dot" + (on ? " on" : "");
+  $("#p-conn").lastChild.textContent = on ? " En direct" : " Reconnexion…";
+}
+// Secours : certains tunnels ou proxys bloquent le direct (SSE) ; on interroge alors la station toutes les 4 s.
+let lastPoll = 0;
+setInterval(() => {
+  if (!me || $("#main").classList.contains("hidden")) return;
+  if (!sseOk || Date.now() - lastPoll > 30000) { lastPoll = Date.now(); reload(); }
+}, 4000);
+
+// ---------- Noms et formats ----------
+const nomOfClass = (c) => (cat?.noms || []).find((n) => n.classe === c && n.statut === "officiel");
+const famName = (id) => (cat?.familles || []).find((f) => f.id === id)?.nom || id;
+function alertName(a) {
+  if (a.label_agent) return a.label_agent;
+  if (a.famille_agent) return `${famName(a.famille_agent)} (famille)`;
+  if (a.kind === "inconnu") return "Objet inconnu";
+  return nomOfClass(a.label)?.nom || a.label;
+}
+const hhmm = (iso) => (iso ? iso.slice(11, 16) : "—");
+function ago(iso) {
+  const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (m < 1) return "à l'instant";
+  if (m < 60) return `il y a ${m} min`;
+  return m < 1440 ? `il y a ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}` : iso.slice(0, 10).split("-").reverse().join("/");
+}
+const STATUS = { a_verifier: ["À vérifier", "amber"], confirme: ["Confirmé", "red"], traite: ["Retiré", "green"], faux_positif: ["Fausse alerte", ""] };
+const isOpen = (a) => a.status === "a_verifier" || a.status === "confirme";
+function levelBadge(a) {
+  if (!isOpen(a)) return `<span class="badge ${STATUS[a.status][1]}">${STATUS[a.status][0]}</span>`;
+  if (a.status === "confirme") return `<span class="badge red">Confirmé</span>`;
+  return a.level === "urgent" ? `<span class="badge red">URGENT</span>` : `<span class="badge amber">À surveiller</span>`;
+}
+
+// ---------- Géographie ----------
+const rad = (d) => d * Math.PI / 180;
+function distBearing(lat1, lon1, lat2, lon2) {
+  const p1 = rad(lat1), p2 = rad(lat2), dp = rad(lat2 - lat1), dl = rad(lon2 - lon1);
+  const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  const d = 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+  const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return { d, b: (Math.atan2(y, x) * 180 / Math.PI + 360) % 360 };
+}
+const DIRS = ["nord", "nord-est", "est", "sud-est", "sud", "sud-ouest", "ouest", "nord-ouest"];
+const dirName = (b) => DIRS[Math.round(b / 45) % 8];
+const fmtDist = (d) => (d < 1000 ? `${d < 50 ? Math.round(d) : Math.round(d / 5) * 5} m` : `${(d / 1000).toFixed(1).replace(".", ",")} km`);
+const posFresh = () => pos && Date.now() - pos.t < 30000;
+// Où chercher : position relevée sur place si elle existe, sinon position au moment de la détection.
+function target(a) {
+  if (a.found_lat != null) return { lat: a.found_lat, lon: a.found_lon, prec: a.found_prec, src: "agent" };
+  if (a.lat != null) return { lat: a.lat, lon: a.lon, prec: a.pos_prec, src: a.pos_source };
+  return null;
+}
+function relTo(a) {
+  const t = target(a);
+  if (!t || !posFresh()) return null;
+  return { ...distBearing(pos.lat, pos.lon, t.lat, t.lon), t };
+}
+const isHere = (r) => r.d <= Math.max(15, r.t.prec || 0);
+
+// ---------- Liste ----------
+function render() {
+  const all = [...alerts.values()];
+  const open = all.filter(isOpen).sort((a, b) =>
+    (a.status === "a_verifier" && a.level === "urgent" ? 0 : 1) - (b.status === "a_verifier" && b.level === "urgent" ? 0 : 1)
+    || b.created_at.localeCompare(a.created_at));
+  const done = all.filter((a) => !isOpen(a)).sort((a, b) => (b.decided_at || b.created_at).localeCompare(a.decided_at || a.created_at)).slice(0, 30);
+  $("#n-open").textContent = open.length;
+  document.title = open.length ? `(${open.length}) PisteVision — Agent` : "PisteVision — Agent";
+  const items = tab === "open" ? open : done;
+  $("#list").innerHTML = items.length ? items.map(card).join("")
+    : `<div class="empty">${tab === "open" ? "Aucune alerte en cours.<br>La piste est surveillée en continu." : "Aucune alerte terminée."}</div>`;
+  if (selected) renderDetail();
+}
+function locLine(a) {
+  const r = relTo(a);
+  if (r) return isHere(r) ? `<div class="loc">Vous êtes dans la zone de recherche</div>` : `<div class="loc">➜ ${fmtDist(r.d)} · ${dirName(r.b)}</div>`;
+  if (target(a)) return `<div class="loc none">Position GPS connue · activez votre localisation</div>`;
+  return `<div class="loc none">Zone ${esc(a.zone)} (pas de GPS)</div>`;
+}
+function card(a) {
+  const cls = !isOpen(a) ? "closed" : a.kind === "inconnu" ? "inconnu" : a.level;
+  return `<button class="card ${cls}" data-id="${esc(a.id)}">
+    <img src="/api/alerts/${encodeURIComponent(a.id)}/image" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+    <div><div class="t"><b>${esc(alertName(a))}</b>${levelBadge(a)}</div>
+      <div class="m">${esc(a.zone)} · ${hhmm(a.created_at)} (${ago(a.created_at)})</div>
+      ${isOpen(a) ? locLine(a) : `<div class="m">${esc(STATUS[a.status][0])} par ${esc(a.decided_by || "—")} à ${hhmm(a.decided_at)}</div>`}
+      ${isOpen(a) && a.prise_par ? `<div class="who2">${esc(a.prise_par)} est en route</div>` : ""}</div>
+  </button>`;
+}
+$("#list").addEventListener("click", (e) => { const c = e.target.closest(".card"); if (c) openDetail(c.dataset.id); });
+document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  render();
+}));
+
+// ---------- Fiche ----------
+function openDetail(id) {
+  selected = id;
+  $("#v-list").classList.add("hidden"); $("#v-detail").classList.remove("hidden");
+  renderDetail(true);
+  window.scrollTo(0, 0);
+  history.pushState({ id }, "");
+}
+function closeDetail() {
+  selected = null;
+  $("#v-detail").classList.add("hidden"); $("#v-list").classList.remove("hidden");
+  render();
+}
+window.addEventListener("popstate", () => { if (selected) closeDetail(); });
+
+function renderDetail(full = false) {
+  const a = alerts.get(selected);
+  if (!a) return closeDetail();
+  const box = $("#v-detail");
+  // On ne redessine pas toute la fiche à chaque mise à jour (les choix de l'agent resteraient effacés) :
+  // seulement la localisation, sauf ouverture ou changement d'état de l'alerte.
+  const sig = [a.status, a.prise_par, a.found_lat, a.label_agent].join("|");
+  if (!full && box.dataset.id === a.id && box.dataset.sig === sig) return renderLoc(a);
+  box.dataset.id = a.id; box.dataset.sig = sig;
+  box.innerHTML = `
+    <div class="title"><button class="back" id="d-back">← Alertes</button><span class="tiny">${esc(a.id)}</span></div>
+    <img class="photo" src="/api/alerts/${encodeURIComponent(a.id)}/image" alt="Photo du débris ${esc(a.id)}">
+    <div class="title"><h2>${esc(alertName(a))}</h2>${levelBadge(a)}</div>
+    <div class="panel pb rows">
+      <div><span>Zone</span><b>${esc(a.zone)}</b></div>
+      <div><span>Capteur</span><b>${esc(a.camera_name)}</b></div>
+      <div><span>Détecté</span><b>${hhmm(a.created_at)} · ${ago(a.created_at)}</b></div>
+      <div><span>${a.kind === "inconnu" ? "Type" : "Confiance du modèle"}</span><b>${a.kind === "inconnu" ? "Objet inconnu (absent du modèle)" : Math.round(a.conf * 100) + " %"}</b></div>
+      ${a.prise_par ? `<div><span>Pris en charge</span><b>${esc(a.prise_par)} à ${hhmm(a.prise_at)}</b></div>` : ""}
+      ${!isOpen(a) ? `<div><span>${esc(STATUS[a.status][0])}</span><b>${esc(a.decided_by || "—")} à ${hhmm(a.decided_at)}</b></div>` : ""}
+    </div>
+    <div class="panel pb loc-box" id="loc"></div>
+    ${actionsHtml(a)}`;
+  $("#d-back").onclick = () => history.back();
+  renderLoc(a);
+  bindActions(a);
+}
+
+function renderLoc(a) {
+  const el = $("#loc");
+  if (!el) return;
+  const t = target(a), r = relTo(a);
+  const why = !t ? "" : t.src === "agent" ? `Position relevée sur place par ${esc(a.decided_by || "un agent")}${t.prec != null ? ` (±${Math.round(t.prec)} m)` : ""}.`
+    : t.src === "vehicule" ? `Position de la camionnette au moment de la détection : le débris est dans le champ de la caméra, à moins de ${Math.round(t.prec || 0)} m de ce point.`
+    : "Position de la caméra fixe : le débris est dans son champ de vision.";
+  let main;
+  if (!t) main = `<div class="loc-main">Zone ${esc(a.zone)}</div><div class="loc-sub">Ce capteur n'envoie pas de position GPS : rendez-vous dans la zone et aidez-vous de la photo.</div>`;
+  else if (!r) main = `<div class="loc-main">Position connue</div><div class="loc-sub">${!window.isSecureContext ? "La localisation du téléphone exige une adresse https." : "Activez la localisation du téléphone pour voir la distance et la direction."}</div>`;
+  else if (isHere(r)) main = `<div class="loc-main here">Vous êtes dans la zone de recherche</div><div class="loc-sub">Regardez autour de vous${t.prec ? ` (rayon d'environ ${Math.round(t.prec)} m)` : ""}, la photo montre l'objet.</div>`;
+  else main = `<div class="loc-main">Débris à ${fmtDist(r.d)} · ${dirName(r.b)}</div>`;
+  el.innerHTML = `${r ? radarSvg(r) : ""}${main}${t ? `<div class="loc-sub">${why}</div>
+    <a class="linkbtn" href="https://www.google.com/maps/search/?api=1&query=${t.lat},${t.lon}" target="_blank" rel="noopener">Ouvrir dans Maps</a>` : ""}`;
+}
+
+// Radar : l'agent au centre, le débris et sa zone de recherche. Avec la boussole, le haut de l'écran
+// est la direction où pointe le téléphone ; sans boussole, le nord est en haut.
+function radarSvg(r) {
+  const C = 130, R = 108, rot = heading ?? 0;
+  const prec = r.t.prec || 0;
+  const steps = [25, 50, 100, 200, 300, 500, 1000, 2000, 5000, 10000, 20000];
+  const max = steps.find((s) => s >= Math.max(r.d, prec) * 1.15) || Math.ceil(r.d * 1.15);
+  const k = R / max, th = rad(r.b - rot);
+  const x = C + Math.sin(th) * r.d * k, y = C - Math.cos(th) * r.d * k;
+  const nth = rad(-rot), nx = C + Math.sin(nth) * (R + 12), ny = C - Math.cos(nth) * (R + 12);
+  const lab = (v) => (v >= 1000 ? `${v / 1000} km` : `${v} m`);
+  return `<svg class="radar" viewBox="0 0 260 260" role="img" aria-label="Direction du débris">
+    <circle cx="${C}" cy="${C}" r="${R}" fill="#f2f8fd" stroke="#c3d8ec"/>
+    <circle cx="${C}" cy="${C}" r="${R / 2}" fill="none" stroke="#dce8f4" stroke-dasharray="3 4"/>
+    <text x="${C + 4}" y="${C - R / 2 - 3}" font-size="10" fill="#8599ae">${lab(max / 2)}</text>
+    <text x="${C + 4}" y="${C - R - 3 + 14}" font-size="10" fill="#8599ae">${lab(max)}</text>
+    <text x="${nx}" y="${ny + 4}" text-anchor="middle" font-size="12" font-weight="800" fill="#e5383b">N</text>
+    ${prec ? `<circle cx="${x}" cy="${y}" r="${Math.max(4, Math.min(R, prec * k))}" fill="rgba(229,56,59,.14)" stroke="rgba(229,56,59,.5)" stroke-dasharray="4 3"/>` : ""}
+    <line x1="${C}" y1="${C}" x2="${x}" y2="${y}" stroke="#0284c7" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="${x}" cy="${y}" r="7" fill="#e5383b" stroke="#fff" stroke-width="2"/>
+    <circle cx="${C}" cy="${C}" r="8" fill="#0284c7" stroke="#fff" stroke-width="3"/>
+    <text x="${C}" y="${C + 24}" text-anchor="middle" font-size="10.5" fill="#5b7189">vous</text>
+  </svg><div class="tiny">${heading != null ? "Haut du radar = direction du téléphone (tenez-le à plat)" : "Nord en haut du radar"}</div>`;
+}
+
+// ---------- Actions ----------
+function actionsHtml(a) {
+  if (!can()) return `<div class="note-box">Compte en consultation seule.</div>`;
+  if (!isOpen(a)) return `<div class="note-box">Alerte close : ${esc(STATUS[a.status][0].toLowerCase())} par ${esc(a.decided_by || "—")} à ${hhmm(a.decided_at)}.${a.found_lat != null ? " Position du débris relevée sur place." : ""}</div>`;
+  const mine = a.prise_par && a.prise_par === (me.full_name || me.username);
+  const other = a.prise_par && !mine ? `<div class="note-box"><b>${esc(a.prise_par)}</b> est déjà en route (depuis ${hhmm(a.prise_at)}).</div>` : "";
+  const famOpts = (cat?.familles || []).map((f) => `<option value="${esc(f.id)}">${esc(f.nom)}</option>`).join("");
+  const naming = a.kind === "inconnu" && cat ? `<div class="panel pb form">
+      <label>Qu'est-ce que c'était ? (facultatif)<select id="d-fam"><option value="">— Famille —</option>${famOpts}</select></label>
+      <label class="hidden" id="d-nom-wrap">Nom précis (facultatif)<select id="d-nom"></select></label></div>` : "";
+  return `${other}${naming}<div class="actions">
+    ${mine ? `<div class="note-box">Vous êtes en route. Une fois sur place, retirez l'objet puis appuyez sur « Débris retiré » : votre position sera enregistrée comme position exacte du débris.</div>`
+      : `<button class="btn primary big" data-act="prendre">J'y vais</button>`}
+    <button class="btn ok big" data-act="traite">Débris retiré</button>
+    <button class="btn big ghost" data-act="faux_positif">Fausse alerte (rien sur place)</button>
+  </div>`;
+}
+function bindActions(a) {
+  const fam = $("#d-fam");
+  if (fam) fam.onchange = () => {
+    const noms = (cat?.noms || []).filter((n) => n.famille === fam.value && n.statut === "officiel");
+    $("#d-nom").innerHTML = `<option value="">— Nom précis —</option>` + noms.map((n) => `<option>${esc(n.nom)}</option>`).join("");
+    $("#d-nom-wrap").classList.toggle("hidden", !noms.length);
+  };
+  document.querySelectorAll("#v-detail [data-act]").forEach((b) => (b.onclick = () => act(a.id, b.dataset.act, b)));
+}
+async function act(id, what, btn) {
+  btn.disabled = true;
+  try {
+    if (what === "prendre") {
+      const a = await api(`/api/alerts/${encodeURIComponent(id)}/prendre`, { method: "POST" });
+      alerts.set(a.id, a); renderDetail(true);
+      toast("Vous êtes en route : la station et les autres agents le voient.");
+      return;
+    }
+    if (what === "faux_positif" && !confirm("Rien sur place ? L'alerte sera classée « fausse alerte ».")) { btn.disabled = false; return; }
+    const body = { status: what };
+    if (what === "traite") {
+      if (posFresh()) Object.assign(body, { lat: pos.lat, lon: pos.lon, acc: pos.acc });
+      const fam = $("#d-fam")?.value, nom = $("#d-nom")?.value;
+      if (fam) { body.famille = fam; body.label_agent = nom || null; }
+    }
+    const a = await api(`/api/alerts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+    alerts.set(a.id, a);
+    toast(what === "traite" ? (a.found_lat != null ? `Débris retiré, merci. Position enregistrée${a.found_prec != null ? ` (±${Math.round(a.found_prec)} m)` : ""}.`
+      : "Débris retiré, merci. Position non enregistrée : GPS du téléphone indisponible.") : "Classée fausse alerte.");
+    history.back();
+  } catch (err) { btn.disabled = false; if (err.message !== "Connexion requise") toast(err.message); }
+}
+
+// ---------- Position et boussole du téléphone ----------
+function startGeo() {
+  const p = $("#p-gps");
+  if (!("geolocation" in navigator) || !window.isSecureContext) { p.textContent = "Localisation : https requis"; p.className = "badge amber"; return; }
+  if (geoWatch !== null) return;
+  geoWatch = navigator.geolocation.watchPosition((g) => {
+    pos = { lat: g.coords.latitude, lon: g.coords.longitude, acc: g.coords.accuracy, t: Date.now() };
+    p.textContent = `Ma position ±${Math.round(pos.acc)} m`; p.className = "badge " + (pos.acc <= 30 ? "green" : "amber");
+    refreshLoc();
+  }, (err) => {
+    p.textContent = err.code === 1 ? "Localisation refusée" : "GPS : pas de signal"; p.className = "badge amber";
+  }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
+}
+let locTimer = null;
+function refreshLoc() {  // au plus 2 fois par seconde : la boussole envoie des dizaines de mesures
+  if (locTimer) return;
+  locTimer = setTimeout(() => {
+    locTimer = null;
+    if (selected) { const a = alerts.get(selected); if (a) renderLoc(a); } else if (tab === "open") render();
+  }, 500);
+}
+function onOrient(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;  // iPhone
+  else if (e.absolute && typeof e.alpha === "number") h = 360 - e.alpha;      // Android
+  if (h == null) return;
+  heading = (h + (screen.orientation?.angle || 0) + 360) % 360;
+  const pc = $("#p-compass");
+  if (pc.textContent !== "Boussole active") { pc.textContent = "Boussole active"; pc.className = "badge green"; pc.onclick = null; }
+  if (selected) refreshLoc();
+}
+function startCompass() {
+  if (typeof DeviceOrientationEvent === "undefined") return;
+  if (typeof DeviceOrientationEvent.requestPermission === "function") {  // iPhone : autorisation sur un geste de l'agent
+    const b = $("#p-compass");
+    b.textContent = "Activer la boussole"; b.classList.remove("hidden"); b.style.cursor = "pointer";
+    b.onclick = async () => {
+      try {
+        if (await DeviceOrientationEvent.requestPermission() === "granted") {
+          window.addEventListener("deviceorientationabsolute", onOrient);
+          window.addEventListener("deviceorientation", onOrient);
+          b.textContent = "Boussole : bougez le téléphone"; b.onclick = null;
+        }
+      } catch {}
+    };
+  } else {
+    window.addEventListener("deviceorientationabsolute", onOrient);
+    window.addEventListener("deviceorientation", onOrient);
+  }
+}
+
+// ---------- Prévenir l'agent ----------
+document.addEventListener("pointerdown", () => {  // le son n'est autorisé qu'après un premier toucher
+  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch {} }
+  audio?.resume?.();
+}, { passive: true });
+function beep(urgent) {
+  if (!audio) return;
+  const t = audio.currentTime;
+  (urgent ? [0, 0.25, 0.5] : [0, 0.3]).forEach((dt) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = urgent ? 880 : 660;
+    g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(0.3, t + dt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.2);
+    o.connect(g).connect(audio.destination); o.start(t + dt); o.stop(t + dt + 0.22);
+  });
+}
+let bannerTimer = null;
+function notify(a) {
+  const urgent = a.level === "urgent";
+  try { navigator.vibrate?.(urgent ? [400, 150, 400, 150, 400] : [250]); } catch {}
+  beep(urgent);
+  const r = relTo(a);
+  const b = $("#banner");
+  b.className = "banner" + (urgent ? "" : " surveiller");
+  b.innerHTML = `${urgent ? "ALERTE URGENTE" : "À surveiller"} : ${esc(alertName(a))}<small>${esc(a.zone)}${r ? ` · ${fmtDist(r.d)} ${dirName(r.b)}` : ""} · toucher pour ouvrir</small>`;
+  b.onclick = () => { b.classList.add("hidden"); openDetail(a.id); };
+  clearTimeout(bannerTimer); bannerTimer = setTimeout(() => b.classList.add("hidden"), 10000);
+}
+let toastTimer = null;
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 4000);
+}
+async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && me) { keepAwake(); reload(); } });
+
+(async () => {
+  try { const r = await fetch("/api/me", { credentials: "same-origin" }); if (!r.ok) return showLogin(); me = await r.json(); start(); }
+  catch { showLogin("Serveur injoignable."); }
+})();
+</script>
+</body>
+</html>

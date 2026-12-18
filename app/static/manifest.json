@@ -1,0 +1,13 @@
+{
+  "name": "PisteVision — Agent de piste",
+  "short_name": "PV Agent",
+  "description": "Alertes de débris sur la piste et position du débris, pour les agents sur le terrain.",
+  "lang": "fr",
+  "start_url": "/agent.html",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f2f7fc",
+  "theme_color": "#0284c7",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

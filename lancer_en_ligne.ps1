@@ -62,6 +62,7 @@ if (-not $url) {
     Write-Host "  Adresse en ligne (copiee dans le presse-papiers) :" -ForegroundColor Green
     Write-Host "     Tableau de bord : $url" -ForegroundColor Yellow
     Write-Host "     Page Camera     : $url/camera.html" -ForegroundColor Yellow
+    Write-Host "     Page Agent      : $url/agent.html" -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  L'adresse change a chaque lancement. Elle reste valable tant que cette fenetre est ouverte."
     Start-Process $url

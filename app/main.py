@@ -22,7 +22,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -53,6 +53,9 @@ SETTINGS = {
     "forget_s": float(os.getenv("PV_FORGET_S", 3.0)),
 }
 MAX_FRAME_BYTES = 2_000_000
+# Caméra embarquée : un petit débris n'est détecté qu'à quelques dizaines de mètres au plus.
+# La position de l'alerte est celle du véhicule ; le débris est dans ce rayon (à mesurer au pilote).
+PORTEE_M = float(os.getenv("PV_PORTEE_M", 20))
 MAX_VIDEO_BYTES = int(os.getenv("PV_VIDEO_MAX_MO", 1024)) * 1024 * 1024
 VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".3gp"}
 
@@ -88,6 +91,28 @@ S = State()
 
 def log(type_: str, message: str, camera_id: int | None = None, alert_id: str | None = None) -> None:
     S.bus.publish("event", S.db.log(type_, message, camera_id, alert_id))
+
+
+def valid_pos(lat, lon) -> bool:
+    try:
+        return -90 <= float(lat) <= 90 and -180 <= float(lon) <= 180 and not (float(lat) == 0 and float(lon) == 0)
+    except (TypeError, ValueError):
+        return False
+
+
+def parse_gps(header: str | None) -> dict | None:
+    """En-tête X-PV-GPS envoyé par la page Caméra : « lat,lon[,précision m[,cap °]] »."""
+    if not header:
+        return None
+    try:
+        v = [float(x) if x.strip() not in ("", "null", "NaN") else None for x in header.split(",")[:4]]
+    except ValueError:
+        return None
+    v += [None] * (4 - len(v))
+    if not valid_pos(v[0], v[1]):
+        return None
+    return {"lat": v[0], "lon": v[1], "acc": v[2] if v[2] is not None and 0 <= v[2] < 10_000 else None,
+            "heading": v[3] % 360 if v[3] is not None else None}
 
 
 def alert_level(kind: str, conf: float) -> str:
@@ -129,6 +154,7 @@ def on_confirmed(w: CameraWorker, t: Track, frame: np.ndarray, kind: str) -> Non
         "frame_w": W, "frame_h": H, "snapshot": f"{aid}.jpg", "raw": f"{aid}.jpg",
         "created_at": ts, "last_seen_at": ts, "kind": kind, "level": level,
         "suggestion": guess[0] if guess else None, "suggestion_conf": guess[1] if guess else None,
+        **w.position(PORTEE_M),
     })
     S.db.add_alert_image(aid, f"{aid}.jpg", t.box, W, H)
     _last_shot[aid] = time.time()
@@ -397,6 +423,15 @@ class CameraIn(BaseModel):
     sensor: str = "visible"
     tiles: int = 1
     unknown: bool = True
+    lat: float | None = None  # caméra fixe : position relevée à l'installation (facultatif)
+    lon: float | None = None
+
+
+class PositionIn(BaseModel):
+    lat: float
+    lon: float
+    acc: float | None = None
+    heading: float | None = None
 
 
 @app.get("/api/cameras")
@@ -415,7 +450,10 @@ def add_camera(c: CameraIn, u: dict = Depends(need("camera_gerer"))):
     used = next((x for x in S.db.cameras() if x["source"] == source), None)
     if used:
         raise HTTPException(409, f"Cette source est déjà utilisée par « {used['name']} ». Retirez ce capteur d'abord.")
-    cam = S.db.add_camera(c.name.strip(), c.zone.strip(), source, c.sensor, max(1, min(c.tiles, 4)), c.unknown)
+    if (c.lat is None) != (c.lon is None) or (c.lat is not None and not valid_pos(c.lat, c.lon)):
+        raise HTTPException(400, "Position de la caméra invalide : latitude et longitude en degrés décimaux, ex. 6.1656, 1.2544")
+    cam = S.db.add_camera(c.name.strip(), c.zone.strip(), source, c.sensor, max(1, min(c.tiles, 4)), c.unknown,
+                          c.lat, c.lon)
     start_worker(cam)
     log("systeme", f"Caméra ajoutée par {u['full_name']} : {cam['name']} ({cam['zone']})", cam["id"])
     return cam
@@ -453,11 +491,26 @@ async def push_frame(cid: int, request: Request, _: dict = Depends(need("camera_
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise HTTPException(400, "Image illisible")
+    gps = parse_gps(request.headers.get("x-pv-gps"))
+    if gps:
+        w.set_gps(**gps)
     w.push_frame(img)
     i = w.info()
     return {"ok": True, "objets_en_observation": i["objets_en_observation"],
             "inconnus_en_observation": i["inconnus_en_observation"], "comparaison": i["comparaison"],
             "alertes_ouvertes": len(S.db.open_alerts_for_camera(cid))}
+
+
+@app.post("/api/cameras/{cid}/position")
+def push_position(cid: int, p: PositionIn, _: dict = Depends(need("camera_envoyer"))):
+    """Position du véhicule qui porte la caméra : envoyée chaque seconde par le GPS du mini-PC embarqué."""
+    w = S.workers.get(cid)
+    if not w:
+        raise HTTPException(404, "Caméra inconnue")
+    if not valid_pos(p.lat, p.lon):
+        raise HTTPException(400, "Position invalide")
+    w.set_gps(p.lat, p.lon, p.acc, p.heading % 360 if p.heading is not None else None)
+    return {"ok": True}
 
 
 @app.get("/api/cameras/{cid}/stream.mjpg")
@@ -491,6 +544,10 @@ class Decision(BaseModel):
     note: str | None = None
     label_agent: str | None = None
     famille: str | None = None
+    # Position du téléphone de l'agent au moment où il confirme ou retire le débris (sur place)
+    lat: float | None = None
+    lon: float | None = None
+    acc: float | None = None
 
 
 @app.get("/api/alerts")
@@ -517,12 +574,32 @@ def decide(aid: str, d: Decision, u: dict = Depends(need("decider"))):
     a = S.db.decide(aid, d.status, u["full_name"], d.note, label, famille)
     if not a:
         raise HTTPException(404, "Alerte inconnue")
+    sur_place = d.status in ("confirme", "traite") and valid_pos(d.lat, d.lon)
+    if sur_place:
+        acc = round(d.acc, 1) if d.acc is not None and 0 <= d.acc < 10_000 else None
+        a = S.db.set_found(aid, round(d.lat, 7), round(d.lon, 7), acc)
     S.bus.publish("alert", a)
     labels = {"confirme": "débris confirmé", "faux_positif": "faux positif", "traite": "débris retiré", "a_verifier": "remise à vérifier"}
     nom = f" — nommé « {label} »" if label else (f" — famille « {dict(FAMILLES)[famille]} »" if famille else "")
     if nouveau:
         nom += " (nouveau nom, en attente de validation)"
+    if sur_place:
+        nom += " — position relevée sur place" + (f" (±{a['found_prec']:.0f} m)" if a["found_prec"] is not None else "")
     log("decision", f"{aid} : {labels[d.status]}{nom} par {u['full_name']}", a["camera_id"], aid)
+    return a
+
+
+@app.post("/api/alerts/{aid}/prendre")
+def take_alert(aid: str, u: dict = Depends(need("decider"))):
+    """« J'y vais » : l'agent part vers le débris ; les autres téléphones le voient tout de suite."""
+    a = S.db.alert(aid)
+    if not a:
+        raise HTTPException(404, "Alerte inconnue")
+    if a["status"] not in ("a_verifier", "confirme"):
+        raise HTTPException(409, "Cette alerte est déjà close")
+    a = S.db.take(aid, u["full_name"])
+    S.bus.publish("alert", a)
+    log("decision", f"{aid} : {u['full_name']} part vers le débris", a["camera_id"], aid)
     return a
 
 
@@ -539,7 +616,8 @@ def export_csv():
     buf = io.StringIO()
     rows = S.db.alerts(limit=10000)
     fields = ["id", "created_at", "camera_name", "zone", "kind", "level", "label", "label_agent", "conf",
-              "x1", "y1", "x2", "y2", "status", "decided_by", "decided_at", "note"]
+              "x1", "y1", "x2", "y2", "status", "decided_by", "decided_at", "note",
+              "lat", "lon", "pos_source", "pos_prec", "prise_par", "prise_at", "found_lat", "found_lon", "found_prec"]
     w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore", delimiter=";")
     w.writeheader()
     w.writerows(rows)
@@ -918,6 +996,11 @@ def detect_video_image(jid: str, n: int, _: dict = Depends(need("analyser"))):
     if not f or not f.exists():
         raise HTTPException(404, "Image introuvable")
     return FileResponse(f, media_type="image/jpeg")
+
+
+@app.get("/agent", include_in_schema=False)
+def agent_page():
+    return RedirectResponse("/agent.html")
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

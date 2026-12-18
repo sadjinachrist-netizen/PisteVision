@@ -66,6 +66,7 @@
       <div class="who"><div><b id="me-name">—</b> <span class="badge" id="me-role">—</span></div>
         <div class="row"><a id="me-pass">Mot de passe</a><a id="logout">Se déconnecter</a></div></div>
       <a class="btn" href="camera.html" target="_blank" data-right="camera_envoyer">Page Caméra (téléphone)</a>
+      <a class="btn" href="agent.html" target="_blank">Page Agent (mobile)</a>
       <div id="clock">--:--:--</div>
       <div id="conn" class="conn off">Connexion au serveur…</div>
     </div>
@@ -177,6 +178,7 @@
                   <label>Type de capteur<select name="sensor"><option value="visible">Caméra visible</option><option value="thermique">Caméra thermique (IR)</option></select></label>
                   <label>Découpage en tuiles<select name="tiles"><option value="1">Aucun (rapide)</option><option value="2">2 × 2 (petits objets)</option><option value="3">3 × 3 (vue très large)</option></select></label>
                 </div>
+                <label>Position GPS de la caméra fixe (facultatif)<input name="gps" placeholder="6.1656, 1.2544" inputmode="decimal"></label>
                 <label class="check"><input type="checkbox" name="unknown" checked> Signaler aussi les objets inconnus (caméra fixe)</label>
                 <button class="btn primary" type="submit">Connecter le capteur</button>
               </form>
@@ -188,6 +190,15 @@
                 <p>2. Sur le téléphone, ouvrez <code id="cam-url">…/camera.html</code> puis choisissez cette caméra.</p>
                 <p>3. Posez le téléphone de façon <b>stable</b> face à la piste, choisissez le capteur et touchez <b>Démarrer</b>. Gardez la piste vide 3 secondes : c'est l'image de référence « piste propre ».</p>
                 <p class="tiny">La caméra du téléphone exige une adresse sécurisée (https) ou localhost.</p>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="ph"><div><h3>Téléphones des agents</h3></div></div>
+              <div class="pb help">
+                <p>Sur le téléphone de chaque agent, ouvrez <code id="agent-url">…/agent.html</code>, connectez-vous avec son compte, puis « Ajouter à l'écran d'accueil ».</p>
+                <p>L'agent reçoit chaque alerte en direct (vibration et son), avec la photo, la zone, et la <b>distance et la direction</b> du débris quand le capteur envoie sa position GPS.</p>
+                <p>« J'y vais » prévient les autres ; « Débris retiré » enregistre la position exacte du débris (le téléphone de l'agent est à côté).</p>
+                <p class="tiny">La localisation du téléphone exige elle aussi une adresse https.</p>
               </div>
             </div>
           </div>

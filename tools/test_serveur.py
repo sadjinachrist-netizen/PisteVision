@@ -86,8 +86,8 @@ with TestClient(app) as c:
     check(r.status_code == 200 and r.json()["comparaison"]["etat"] == "actif", "référence « piste propre » calibrée")
     n_before = len(ag.get("/api/alerts").json())
     check(n_before == 0, "aucune fausse alerte sur la piste propre")
-    for _ in range(24):  # ~6 s avec la bague
-        ag.post(f"/api/cameras/{cid}/frame", content=frame(True))
+    for _ in range(24):  # ~6 s avec la bague ; le téléphone envoie aussi sa position GPS (rôle de la camionnette)
+        ag.post(f"/api/cameras/{cid}/frame", content=frame(True), headers={"X-PV-GPS": "6.1656,1.2544,6,45"})
         time.sleep(0.25)
     alerts = ag.get("/api/alerts").json()
     print("   alertes :", [(x["kind"], x["label"], x["conf"], x["level"]) for x in alerts])
@@ -98,6 +98,8 @@ with TestClient(app) as c:
     check(400 <= (a["x1"] + a["x2"]) / 2 <= 440 and 280 <= (a["y1"] + a["y2"]) / 2 <= 320, "cadre placé sur la bague")
 
     check("suggestion" in a, f"suggestion du modèle enregistrée ({a['suggestion']} {a['suggestion_conf']})")
+    check(a["lat"] == 6.1656 and a["lon"] == 1.2544 and a["pos_source"] == "vehicule" and a["pos_prec"] == 26,
+          "alerte localisée : GPS du véhicule, zone de recherche = portée caméra 20 m + GPS ±6 m")
 
     # Catalogue : familles + noms, dont les classes du modèle en français
     cat = ag.get("/api/noms").json()
@@ -140,11 +142,15 @@ with TestClient(app) as c:
 
     # Export : « Corps étranger » tant qu'il manque des images, classe à part au-delà du seuil
     import zipfile  # noqa: E402
+    # La rafale continue en arrière-plan : une image peut arriver entre deux requêtes, d'où l'encadrement avant / après.
+    n_bague = lambda: next(e["images"] for e in ag.get("/api/apprentissage").json()["par_nom"] if e["nom"] == "Bague")  # noqa: E731
+    avant = n_bague()
     z = ag.get("/api/apprentissage.zip")
+    apres = n_bague()
     zf = zipfile.ZipFile(__import__("io").BytesIO(z.content))
     classes = zf.read("classes.txt").decode("utf-8").split()
     labels = [n for n in zf.namelist() if n.startswith("labels/")]
-    check(z.status_code == 200 and classes[-2:] == ["Corps", "étranger"] and len(labels) == bague["images"] + 0
+    check(z.status_code == 200 and classes[-2:] == ["Corps", "étranger"] and avant <= len(labels) <= apres
           and "noms.csv" in zf.namelist(), f"export YOLO : {len(labels)} images, dernière classe « Corps étranger »")
     zf1 = zipfile.ZipFile(__import__("io").BytesIO(ag.get("/api/apprentissage.zip?seuil=1").content))
     check("Bague" in zf1.read("classes.txt").decode("utf-8").splitlines(), "export avec seuil 1 : « Bague » devient une classe")
@@ -173,6 +179,44 @@ with TestClient(app) as c:
     year_report(); year_report()
     bilans = [e for e in ag.get("/api/events?limit=50").json() if e["message"].startswith(f"Bilan de l'année {an}")]
     check(len(bilans) == 1 and "Boulon" in bilans[0]["message"], "bilan de l'année inscrit une seule fois au journal")
+    # Partie mobile : position GPS des capteurs et des alertes, « J'y vais », position relevée sur place
+    from app.main import parse_gps  # noqa: E402
+    check(parse_gps("abc") is None and parse_gps("0,0") is None and parse_gps("95,1") is None
+          and parse_gps("6.1,1.2,5,370") == {"lat": 6.1, "lon": 1.2, "acc": 5.0, "heading": 10.0}
+          and parse_gps("6.1,1.2") == {"lat": 6.1, "lon": 1.2, "acc": None, "heading": None}, "lecture de l'en-tête GPS")
+    r = c.post("/api/cameras", json={"name": "Fixe C-02", "zone": "Seuil 22", "source": "rtsp://10.0.0.9/x", "lat": 6.17, "lon": 1.26})
+    check(r.status_code == 200 and r.json()["lat"] == 6.17, "caméra fixe enregistrée avec sa position GPS")
+    fixe = r.json()["id"]
+    check(c.post("/api/cameras", json={"name": "y", "zone": "z", "source": "rtsp://10.0.0.8/x", "lat": 6.17}).status_code == 400
+          and c.post("/api/cameras", json={"name": "y", "zone": "z", "source": "rtsp://10.0.0.8/x", "lat": 120, "lon": 1}).status_code == 400,
+          "position de caméra incomplète ou impossible refusée")
+    check(S.workers[fixe].position(20) == {"lat": 6.17, "lon": 1.26, "pos_source": "camera", "pos_prec": None},
+          "caméra fixe sans GPS de véhicule : position de la caméra")
+    check(ag.post(f"/api/cameras/{fixe}/position", json={"lat": 6.18, "lon": 1.27, "acc": 4}).status_code == 200
+          and S.workers[fixe].position(20)["pos_source"] == "vehicule", "GPS du mini-PC embarqué reçu par la station")
+    check(obs.post(f"/api/cameras/{fixe}/position", json={"lat": 6.18, "lon": 1.27}).status_code == 403
+          and ag.post(f"/api/cameras/{fixe}/position", json={"lat": 0, "lon": 0}).status_code == 400, "position : observateur et 0,0 refusés")
+    S.workers[fixe].gps["ts"] -= 60
+    check(S.workers[fixe].position(20)["pos_source"] == "camera", "GPS trop ancien ignoré")
+    S.workers[cid].gps = None
+    check(S.workers[cid].position(20) == {}, "ni GPS ni position fixe : zone seulement")
+    ts = _dt.now().isoformat(timespec="seconds")
+    S.db.add_alert({"id": "GP-1", "camera_id": cid, "camera_name": "Test", "zone": "Piste 04", "label": "Bolt", "conf": 0.9,
+                    "created_at": ts, "last_seen_at": ts, "kind": "connu", "level": "urgent", "lat": 6.1656, "lon": 1.2544,
+                    "pos_source": "vehicule", "pos_prec": 26})
+    r = ag.post("/api/alerts/GP-1/prendre")
+    check(r.status_code == 200 and r.json()["prise_par"] == "Agent1" and r.json()["status"] == "a_verifier", "« J'y vais » enregistré")
+    check(obs.post("/api/alerts/GP-1/prendre").status_code == 403, "observateur : « J'y vais » refusé")
+    r = ag.patch("/api/alerts/GP-1", json={"status": "traite", "lat": 6.16571, "lon": 1.25452, "acc": 7.4})
+    check(r.status_code == 200 and r.json()["found_lat"] == 6.16571 and r.json()["found_prec"] == 7.4,
+          "débris retiré : position relevée sur place par le téléphone de l'agent")
+    check(ag.post("/api/alerts/GP-1/prendre").status_code == 409, "alerte close : « J'y vais » refusé")
+    ev = [e["message"] for e in ag.get("/api/events?limit=20").json() if e["alert_id"] == "GP-1"]
+    check(any("part vers le débris" in m for m in ev) and any("position relevée sur place" in m for m in ev), "journal : départ et position sur place")
+    check("found_lat" in ag.get("/api/alerts.csv").text, "positions dans l'export CSV")
+    r = ag.get("/agent", follow_redirects=False)
+    check(r.status_code in (302, 307) and r.headers["location"] == "/agent.html" and ag.get("/agent.html").status_code == 200
+          and ag.get("/manifest.json").json()["start_url"] == "/agent.html", "page Agent et manifeste servis")
     check(c.post("/api/logout").status_code == 200 and c.get("/api/alerts").status_code == 401, "déconnexion")
 
 print("\nTous les tests sont passés.")

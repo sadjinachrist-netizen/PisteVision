@@ -28,6 +28,7 @@ from .tracker import TemporalConfirmer, Track
 from .unknown import ChangeDetector, only_unknown
 
 PUSH_PREFIX = "navigateur"
+GPS_MAX_AGE_S = 15  # au-delà, la position du véhicule n'est plus considérée comme actuelle
 
 
 def open_source(source: str) -> cv2.VideoCapture:
@@ -78,6 +79,7 @@ class CameraWorker:
         self.processed = 0
         self.measured_fps = 0.0
         self.online_s = 0.0  # temps passé en ligne (sert au calcul des fausses alertes par heure)
+        self.gps: dict | None = None  # dernière position du véhicule (caméra embarquée)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._recal = threading.Event()
@@ -103,6 +105,25 @@ class CameraWorker:
         with self._lock:
             self.frame, self.frame_ts = frame, time.time()
         self._set_status("en_ligne")
+
+    def set_gps(self, lat: float, lon: float, acc: float | None = None, heading: float | None = None) -> None:
+        """Position du véhicule qui porte la caméra (GPS USB du mini-PC, ou téléphone en démonstration)."""
+        self.gps = {"lat": lat, "lon": lon, "acc": acc, "heading": heading, "ts": time.time()}
+
+    def position(self, range_m: float) -> dict:
+        """Où chercher le débris au moment de l'alerte.
+
+        Caméra embarquée : le débris est dans le champ de la caméra, donc à moins de `range_m`
+        mètres du véhicule ; la précision annoncée additionne cette portée et l'erreur du GPS.
+        Caméra fixe : position saisie à l'installation. Sinon : aucune position (zone seulement).
+        """
+        g = self.gps
+        if g and time.time() - g["ts"] <= GPS_MAX_AGE_S:
+            return {"lat": round(g["lat"], 7), "lon": round(g["lon"], 7), "pos_source": "vehicule",
+                    "pos_prec": round(range_m + (g["acc"] or 0), 1)}
+        if self.cam.get("lat") is not None and self.cam.get("lon") is not None:
+            return {"lat": self.cam["lat"], "lon": self.cam["lon"], "pos_source": "camera", "pos_prec": None}
+        return {}
 
     def _set_status(self, status: str) -> None:
         if status != self.status:
@@ -234,6 +255,8 @@ class CameraWorker:
             "comparaison": self.changes.info() if self.unknown_enabled else None,
             "source_type": source_type(self.cam["source"]),
             "heures_en_ligne": round(self.online_s / 3600, 3),
+            "gps": {k: v for k, v in self.gps.items() if k != "ts"} | {"age_s": round(now - self.gps["ts"], 1)}
+            if self.gps and now - self.gps["ts"] <= GPS_MAX_AGE_S else None,
         }
 
 

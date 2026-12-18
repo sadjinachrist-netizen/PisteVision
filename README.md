@@ -114,7 +114,29 @@ Ouvrir http://localhost:8000, puis **Capteurs → Ajouter un capteur** :
 
 Réglages par variables d'environnement : `PV_MODEL`, `PV_CONF` (seuil, 0,35), `PV_URGENT_CONF` (seuil « urgent », 0,6), `PV_FPS` (analyses par seconde et par caméra, 4), `PV_CONFIRM_S` (durée d'immobilité avant alerte, 2 s), `PV_UNKNOWN_CONFIRM_S` (3 s pour un objet inconnu), `PV_ADMIN_PASSWORD`, `PV_RUNTIME`, `PV_DEMO=1` (caméra de démonstration), `PV_AUTH=1` (connexion), `PV_IMAGES_PAR_ALERTE` (10), `PV_RAFALE_S` (1 s), `PV_SEUIL_CLASSE` (30).
 
-Tests sans caméra : `python tools/test_serveur.py` (comptes, rôles, objet inconnu, décisions, export) et
+### Téléphones des agents (page Agent) et position des débris
+
+Sur le téléphone de chaque agent : ouvrir `/agent.html` (ou `/agent`), se connecter, puis « Ajouter à l'écran d'accueil ».
+L'agent reçoit chaque alerte en direct (vibration, son, bannière), avec la photo, la zone et, si le capteur envoie une
+position, la **distance et la direction du débris** (radar, boussole si le téléphone en a une, lien vers Maps).
+« J'y vais » prévient les autres ; « Débris retiré » enregistre la position du téléphone de l'agent, à côté du débris :
+c'est la position relevée sur place (à la précision du GPS près), qui alimente l'historique.
+
+D'où vient la position d'une alerte :
+- **caméra embarquée** (camionnette) : GPS du véhicule, envoyé chaque seconde par le mini-PC sur
+  `POST /api/cameras/{id}/position` (`{"lat", "lon", "acc", "heading"}`) ; en démonstration, la page Caméra du téléphone
+  envoie son propre GPS avec chaque image. Le débris est dans le champ de la caméra : la zone de recherche annoncée est
+  `PV_PORTEE_M` (20 m, à mesurer au pilote) plus l'erreur du GPS ;
+- **caméra fixe** : position saisie à l'ajout du capteur (« latitude, longitude ») ;
+- sinon : zone seulement.
+
+La localisation du téléphone, comme sa caméra, exige une adresse https : tunnel ci-dessous, ou, sans internet,
+**`lancer_wifi_https.bat`** qui lance la station en https sur le Wi-Fi local (`https://<adresse du PC>:8443/agent.html`,
+certificat auto-signé fabriqué par openssl de Git, à accepter une fois sur chaque téléphone). Si le téléphone n'arrive pas
+à joindre la station, ouvrir le port 8443 du pare-feu Windows pour les réseaux privés (PowerShell administrateur) :
+`New-NetFirewallRule -DisplayName "PisteVision https (Wi-Fi local)" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -Profile Private`.
+
+Tests sans caméra : `python tools/test_serveur.py` (comptes, rôles, objet inconnu, décisions, export, positions GPS et page Agent) et
 `python tools/simuler_telephone.py --camera <id> --password <...>` (faux téléphone pour répéter la démo).
 
 ## Accès en ligne pour une démonstration (tunnel Cloudflare)

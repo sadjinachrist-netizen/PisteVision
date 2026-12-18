@@ -83,10 +83,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 # Colonnes ajoutées après la première version : ajoutées à la volée sur une base existante.
 MIGRATIONS = {
-    "cameras": {"unknown": "INTEGER NOT NULL DEFAULT 1"},
+    "cameras": {"unknown": "INTEGER NOT NULL DEFAULT 1", "lat": "REAL", "lon": "REAL"},
     "alerts": {"kind": "TEXT NOT NULL DEFAULT 'connu'", "level": "TEXT NOT NULL DEFAULT 'urgent'",
                "label_agent": "TEXT", "raw": "TEXT", "famille_agent": "TEXT",
-               "suggestion": "TEXT", "suggestion_conf": "REAL"},
+               "suggestion": "TEXT", "suggestion_conf": "REAL",
+               # Position à la détection : GPS du véhicule (« vehicule ») ou position de la caméra fixe (« camera »)
+               "lat": "REAL", "lon": "REAL", "pos_source": "TEXT", "pos_prec": "REAL",
+               # Agent qui part vers le débris, puis position relevée sur place par son téléphone
+               "prise_par": "TEXT", "prise_at": "TEXT",
+               "found_lat": "REAL", "found_lon": "REAL", "found_prec": "REAL"},
 }
 
 STATUSES = {"a_verifier", "confirme", "faux_positif", "traite"}
@@ -127,11 +132,12 @@ class Database:
         return rows[0] if rows else None
 
     def add_camera(self, name: str, zone: str, source: str, sensor: str = "visible", tiles: int = 1,
-                   unknown: bool = True) -> dict:
+                   unknown: bool = True, lat: float | None = None, lon: float | None = None) -> dict:
         with self.lock:
             cur = self.conn.execute(
-                "INSERT INTO cameras (name, zone, source, sensor, tiles, unknown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (name, zone, source, sensor, tiles, int(unknown), now_iso()))
+                "INSERT INTO cameras (name, zone, source, sensor, tiles, unknown, lat, lon, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, zone, source, sensor, tiles, int(unknown), lat, lon, now_iso()))
             self.conn.commit()
             cid = cur.lastrowid
         return self.camera(cid)
@@ -173,6 +179,16 @@ class Database:
         else:
             self._q("UPDATE alerts SET status = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?",
                     (status, by, now_iso(), note, aid))
+        return self.alert(aid)
+
+    def take(self, aid: str, by: str) -> dict | None:
+        """Un agent part vers le débris : les autres voient que l'alerte est prise en charge."""
+        self._q("UPDATE alerts SET prise_par = ?, prise_at = ? WHERE id = ?", (by, now_iso(), aid))
+        return self.alert(aid)
+
+    def set_found(self, aid: str, lat: float, lon: float, prec: float | None) -> dict | None:
+        """Position relevée par le téléphone de l'agent, debout à côté du débris."""
+        self._q("UPDATE alerts SET found_lat = ?, found_lon = ?, found_prec = ? WHERE id = ?", (lat, lon, prec, aid))
         return self.alert(aid)
 
     def learning_rows(self) -> list[dict]:

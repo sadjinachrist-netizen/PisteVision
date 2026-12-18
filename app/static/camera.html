@@ -51,7 +51,7 @@
     <div class="view-cam">
       <video id="video" playsinline muted autoplay></video>
       <div class="hint" id="hint"><div>Posez le téléphone de façon <b>stable</b>, face à la piste.<br>Touchez <b>Démarrer</b>, puis gardez la piste vide 3 secondes (image de référence « piste propre »).</div></div>
-      <div class="overlay"><span class="badge" id="b-live">Arrêtée</span><span class="badge" id="b-cmp">—</span></div>
+      <div class="overlay"><span class="badge" id="b-live">Arrêtée</span><span class="badge" id="b-gps">GPS —</span><span class="badge" id="b-cmp">—</span></div>
     </div>
 
     <button class="btn primary big" id="toggle">Démarrer</button>
@@ -62,13 +62,15 @@
       <div><b id="s-alerts">0</b><span>alertes ouvertes</span></div>
     </div>
     <p class="tiny" id="s-net">—</p>
-    <p class="tiny">L'écran reste allumé pendant l'envoi. Les alertes s'affichent sur le tableau de bord, sur un autre appareil.</p>
+    <p class="tiny">L'écran reste allumé pendant l'envoi. Les alertes s'affichent sur le tableau de bord et sur les téléphones des agents (page Agent).</p>
+    <p class="tiny">Position GPS : chaque image part avec la position de ce téléphone. Il joue ici le rôle de la caméra de la camionnette ; sur le terrain, c'est le GPS du mini-PC embarqué qui l'envoie.</p>
   </div>
 </div>
 
 <script>
 const $ = (s) => document.querySelector(s);
 let me = null, stream = null, running = false, wakeLock = null, sent = 0, lastRate = Date.now();
+let gps = null, gpsWatch = null;  // dernière position du téléphone (lat, lon, précision, cap)
 const canvas = document.createElement("canvas");
 
 async function api(path, opts = {}) {
@@ -107,10 +109,31 @@ async function go() {
   $("#toggle").textContent = "Arrêter"; $("#toggle").classList.remove("primary");
   $("#b-live").innerHTML = '<span class="rec"></span> En direct'; $("#b-live").className = "badge red";
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+  startGps();
   loop();
+}
+function startGps() {
+  if (!("geolocation" in navigator) || !window.isSecureContext) { $("#b-gps").textContent = "GPS indisponible"; return; }
+  if (gpsWatch !== null) return;
+  gpsWatch = navigator.geolocation.watchPosition((p) => {
+    const c = p.coords;
+    gps = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, heading: Number.isFinite(c.heading) ? c.heading : null, t: Date.now() };
+    $("#b-gps").textContent = `GPS ±${Math.round(c.accuracy)} m`;
+    $("#b-gps").className = "badge " + (c.accuracy <= 30 ? "green" : "amber");
+  }, (err) => {
+    gps = null;
+    $("#b-gps").textContent = err.code === 1 ? "GPS refusé" : "GPS : pas de signal";
+    $("#b-gps").className = "badge amber";
+  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+}
+function gpsHeader() {
+  if (!gps || Date.now() - gps.t > 15000) return {};
+  return { "X-PV-GPS": [gps.lat.toFixed(7), gps.lon.toFixed(7), gps.acc.toFixed(1), gps.heading ?? ""].join(",") };
 }
 function stop() {
   running = false;
+  if (gpsWatch !== null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; }
+  gps = null;
   stream?.getTracks().forEach((t) => t.stop()); stream = null;
   try { wakeLock?.release(); } catch {} wakeLock = null;
   $("#toggle").textContent = "Démarrer"; $("#toggle").classList.add("primary");
@@ -130,7 +153,7 @@ async function loop() {
       const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.75));
       try {
         // On attend la réponse avant d'envoyer l'image suivante : jamais de retard accumulé, même en 3G.
-        const r = await fetch(`/api/cameras/${$("#cam-select").value}/frame`, { method: "POST", body: blob, credentials: "same-origin", headers: { "Content-Type": "image/jpeg" } });
+        const r = await fetch(`/api/cameras/${$("#cam-select").value}/frame`, { method: "POST", body: blob, credentials: "same-origin", headers: { "Content-Type": "image/jpeg", ...gpsHeader() } });
         if (r.status === 401) { showLogin("Session expirée : reconnectez-vous."); return; }
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
         const d = await r.json();

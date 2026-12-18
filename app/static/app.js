@@ -101,7 +101,14 @@ function alertActions(a) {
     : `<button class="smallbtn primary" data-act="confirme" data-id="${a.id}">Confirmer le débris</button>`;
   return confirm + `<button class="smallbtn" data-act="faux_positif" data-id="${a.id}">Faux positif</button>`;
 }
-const alertName = (a) => a.label_agent || (a.famille_agent ? `${famName(a.famille_agent)} (famille)` : a.label);
+// Position du débris : relevée sur place par l'agent, sinon GPS du véhicule ou caméra fixe au moment de la détection.
+function posLine(a) {
+  const maps = (lat, lon) => ` · <a href="https://www.google.com/maps/search/?api=1&query=${lat},${lon}" target="_blank" rel="noopener">carte</a>`;
+  if (a.found_lat != null) return `<br>Position : <b>relevée sur place</b>${a.found_prec != null ? ` (±${Math.round(a.found_prec)} m)` : ""}${maps(a.found_lat, a.found_lon)}`;
+  if (a.lat != null) return `<br>Position : ${a.pos_source === "vehicule" ? `GPS camionnette, débris à moins de ${Math.round(a.pos_prec || 0)} m` : "caméra fixe"}${maps(a.lat, a.lon)}`;
+  return "";
+}
+const alertName = (a) => a.label_agent || (a.famille_agent ? `${famName(a.famille_agent)} (famille)` : nomOfClass(a.label)?.nom || a.label);  // nom français du catalogue
 const sortAlerts = (list) => list.sort((a, b) => (a.status === "a_verifier" && a.level === "urgent" ? 0 : 1) - (b.status === "a_verifier" && b.level === "urgent" ? 0 : 1) || b.created_at.localeCompare(a.created_at));
 
 function renderAlerts() {
@@ -130,6 +137,8 @@ function renderAlerts() {
           <div class="details"><b>${esc(a.zone)}</b> · ${esc(a.camera_name)} · ${hhmmss(a.created_at)}<br>
             ${a.kind === "inconnu" ? "Objet absent des 31 classes : repéré par comparaison avec la piste propre" : `Confiance du modèle : <b>${pct(a.conf)}</b>`}
             ${a.kind === "inconnu" && a.status === "a_verifier" && a.suggestion ? `<br>Idée du modèle : <b>${esc(suggestionText(a))}</b>` : ""}
+            ${posLine(a)}
+            ${a.prise_par && (a.status === "a_verifier" || a.status === "confirme") ? `<br><b>${esc(a.prise_par)}</b> est en route (depuis ${hhmmss(a.prise_at)})` : ""}
             ${a.decided_by ? `<br>Décision : ${esc(a.decided_by)} à ${hhmmss(a.decided_at)}` : ""}</div>
           <div class="btns">${alertActions(a)}</div>
         </div>
@@ -292,6 +301,12 @@ $("#cam-form").addEventListener("submit", async (e) => {
   const fd = Object.fromEntries(new FormData(e.target));
   const body = { name: fd.name, zone: fd.zone, sensor: fd.sensor, tiles: Number(fd.tiles), unknown: !!fd.unknown,
     source: fd.kind === "navigateur" ? "navigateur" : (fd.source || "").trim() };
+  const gps = (fd.gps || "").trim();
+  if (gps) {
+    const m = gps.match(/^(-?\d+(?:[.,]\d+)?)\s*[;,\s]\s*(-?\d+(?:[.,]\d+)?)$/);
+    if (!m) return toast("Position : écrivez « latitude, longitude », par ex. 6.1656, 1.2544");
+    body.lat = Number(m[1].replace(",", ".")); body.lon = Number(m[2].replace(",", "."));
+  }
   try {
     await api("/api/cameras", { method: "POST", body: JSON.stringify(body) });
     e.target.reset(); $("#src-kind").onchange();
@@ -751,14 +766,28 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (el.style.display = "none"), 6000);
 }
+// Son d'alerte. Le navigateur n'autorise le son qu'après un premier clic sur la page : on prépare
+// le lecteur à ce moment-là, puis il sert pour toutes les alertes.
+let audioCtx = null;
+document.addEventListener("pointerdown", () => {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+}, { passive: true });
 function beep(urgent) {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const tones = urgent ? [[880, 0], [660, 0.28], [880, 0.56]] : [[520, 0]];
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.resume();
+    const t = audioCtx.currentTime + 0.05;
+    // Urgent : sirène à deux tons répétée trois fois (≈ 1,5 s). À surveiller : deux notes douces.
+    const tones = urgent ? [0, 1, 2].flatMap((i) => [[988, i * 0.5], [740, i * 0.5 + 0.25]]) : [[660, 0], [880, 0.22]];
     for (const [f, t0] of tones) {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.frequency.value = f; g.gain.value = urgent ? 0.09 : 0.05;
-      o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t0); o.stop(ctx.currentTime + t0 + 0.22);
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = urgent ? "square" : "sine";
+      o.frequency.value = f;
+      const v = urgent ? 0.12 : 0.2;
+      g.gain.setValueAtTime(0.0001, t + t0);
+      g.gain.exponentialRampToValueAtTime(v, t + t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + t0 + 0.22);
+      o.connect(g); g.connect(audioCtx.destination); o.start(t + t0); o.stop(t + t0 + 0.24);
     }
   } catch {}
 }
@@ -790,6 +819,7 @@ async function startApp() {
   // Connexion désactivée (sans PV_AUTH=1) : ni compte affiché, ni déconnexion, ni page Comptes.
   $$(".who, [data-view='users']").forEach((el) => el.classList.toggle("hidden", !me.auth));
   $("#cam-url").textContent = `${location.origin}/camera.html`;
+  $("#agent-url").textContent = `${location.origin}/agent.html`;
   $("#today").textContent = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   if (!$("#src-kind").dataset.ready) { $("#src-kind").onchange(); $("#src-kind").dataset.ready = "1"; }
   show("overview");
@@ -820,13 +850,13 @@ async function startApp() {
 function onAlert(a) {
   const old = state.alerts.get(a.id);
   const isNew = !old;
-  if (old && old.status === a.status && old.last_seen_at === a.last_seen_at && old.label_agent === a.label_agent) return;
+  if (old && old.status === a.status && old.last_seen_at === a.last_seen_at && old.label_agent === a.label_agent && old.prise_par === a.prise_par) return;
   a._new = isNew;
   state.alerts.set(a.id, a);
   renderAlerts();
   refreshStats();
   if (isNew) {
-    const what = a.kind === "inconnu" ? "objet inconnu" : a.label;
+    const what = a.kind === "inconnu" ? "objet inconnu" : (nomOfClass(a.label)?.nom || a.label);
     toast(`${a.level === "urgent" ? "ALERTE URGENTE" : "À surveiller"} ${a.id} : ${what} — ${a.zone}`);
     beep(a.level === "urgent");
   }
