@@ -3,23 +3,24 @@
 Détection en temps réel de débris (FOD, *Foreign Object Debris*) sur les pistes d'aéroport, par vision par ordinateur.
 Projet AI4Youth Lomé 2026 — ALEDI Fidèle · KONOU Luc · SADJINA Christ · ZEGUE Necho Edith.
 
-Les caméras de piste sont analysées en continu par un modèle YOLOv8 fine-tuné sur le jeu de données FOD-A. Un objet resté immobile plusieurs secondes déclenche une alerte, qu'un agent confirme ou rejette depuis le tableau de bord.
+Une caméra 360° installée sur la camionnette d'inspection filme la piste pendant la ronde. Un modèle YOLOv8 adapté aux débris (jeu de données FOD-A) repère les objets, et l'agent reçoit une alerte avec la photo, sur le tableau de bord ou sur son téléphone. **L'agent décide toujours.** Le logiciel accepte aussi des caméras fixes, des vidéos importées et des photos de drone.
+
+> **État : prototype, non certifié.** Il fonctionne avec une webcam, un téléphone, une caméra IP ou une vidéo. La caméra 360° embarquée et les essais sur une vraie piste font partie du pilote.
 
 ## Architecture
 
 ```
- CAPTEURS (piste, 24 h/24)        STATION AU SOL (locale, sans internet)                 EXPLOITATION
- ┌──────────────────────┐   RTSP / HTTP   ┌───────────────────────────────────────┐   HTTP + SSE  ┌──────────────────┐
- │ Caméras visibles     │ ──────────────► │ 1. Lecteur de flux (OpenCV)           │ ────────────► │ Tableau de bord  │
- │ Caméra thermique (V2)│                 │    garde seulement la dernière image  │               │ web (téléphone,  │
- │ Drone : levée de     │ ── photo ─────► │ 2. Détecteur YOLOv8n (ONNX Runtime,   │               │ tablette, PC)    │
- │ doute (V2)           │   POST /detect  │    CPU) — option tuiles petits objets │ ◄──────────── │ Agent : confirme │
- └──────────────────────┘                 │ 3. Confirmation temporelle (immobile  │  PATCH alerte │ / rejette        │
-                                          │    ≥ 2 s, ignore avions et véhicules) │               └──────────────────┘
-                                          │ 4. Registre SQLite + captures JPEG    │
-                                          │ 5. API FastAPI + diffusion temps réel │
-                                          └───────────────────────────────────────┘
- ENTRAÎNEMENT (hors ligne) : FOD-A (33 793 images) → prepare_fod.py (découpage sans fuite) → notebook (Ultralytics, GPU) → best.pt → export ONNX → models/
+ CAPTEURS                       STATION (locale, sans internet)                 AGENTS
+ ┌────────────────────────┐     ┌─────────────────────────────────────────┐     ┌────────────────────────┐
+ │ Caméra 360° embarquée  │     │ 1. Lecture : dernière image seulement   │     │ Tableau de bord        │
+ │   (pilote)             │ ──► │ 2. Détection : YOLOv8n, ONNX, sans GPU  │ ──► │ Page Agent (mobile)    │
+ │ Caméra IP, webcam,     │     │ 3. Suivi : immobile 2 s ou plus         │     │                        │
+ │   téléphone            │     │ 4. Alerte : base SQLite et photos JPEG  │ ◄── │ Décision : confirmé,   │
+ │ Vidéo de ronde, photo  │     │ 5. API FastAPI et envoi en direct       │     │   retiré, faux positif │
+ └────────────────────────┘     └─────────────────────────────────────────┘     └────────────────────────┘
+
+ ENTRAÎNEMENT (hors ligne) : FOD-A (33 793 photos, dont 23 134 pour apprendre) → prepare_fod.py (découpage sans fuite)
+   → notebook (Ultralytics, GPU) → best.pt → export ONNX → models/
 ```
 
 | Couche | Technologie | Pourquoi |
@@ -33,8 +34,6 @@ Les caméras de piste sont analysées en continu par un modèle YOLOv8 fine-tun�
 
 ### API
 
-| Méthode | Route | Rôle |
-|---|---|---|
 Toutes les routes sauf `/api/login` et `/api/health` exigent une session (cookie `pv_session`).
 
 | Méthode | Route | Rôle | Droit |
@@ -47,6 +46,8 @@ Toutes les routes sauf `/api/login` et `/api/health` exigent une session (cookie
 | POST | `/api/cameras/{id}/recaler` | Reprendre la référence « piste propre » | agent |
 | GET | `/api/cameras/{id}/stream.mjpg` | Flux annoté en direct | connecté |
 | GET | `/api/alerts`, `/api/alerts.csv` | Registre des alertes, export | connecté |
+| POST | `/api/cameras/{id}/position` | Position GPS du véhicule | agent |
+| POST | `/api/alerts/{id}/prendre` | « J'y vais » (page Agent) | agent |
 | PATCH | `/api/alerts/{id}` | Décision signée : `confirme`, `faux_positif`, `traite`, `a_verifier` (+ nom donné à un objet inconnu) | agent |
 | GET | `/api/apprentissage.zip` | File « à apprendre » au format YOLO (images brutes + étiquettes) | agent |
 | GET | `/api/stats` | Alertes par niveau, fausses alertes par heure de surveillance | connecté |
